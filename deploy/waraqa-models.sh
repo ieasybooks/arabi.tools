@@ -8,6 +8,11 @@ staging=
 trap '[ -z "$staging" ] || rm -rf "$staging"' EXIT
 trap 'exit 1' HUP INT TERM
 
+V1_BYTES=24262301
+V1_SHA=4b365feb518204c465543c94174d839234c07d3f00444d1ed9b7d963ee3b65d5
+LINES_BYTES=4826590
+LINES_SHA=6e58ad7b36ebe196f8dfabc26bb5a47e2dde247d8aba0c084149a00ef67af85e
+
 verify() {
     file=$1
     bytes=$2
@@ -19,8 +24,8 @@ verify() {
 }
 
 verify_waraqa() {
-    verify "$1/v1.onnx" 24262301 4b365feb518204c465543c94174d839234c07d3f00444d1ed9b7d963ee3b65d5
-    verify "$1/lines.onnx" 4826590 6e58ad7b36ebe196f8dfabc26bb5a47e2dde247d8aba0c084149a00ef67af85e
+    verify "$1/v1.onnx" "$V1_BYTES" "$V1_SHA"
+    verify "$1/lines.onnx" "$LINES_BYTES" "$LINES_SHA"
 }
 
 mkdir -p "$destination/waraqa"
@@ -28,9 +33,9 @@ if [ -e "$destination/waraqa/v1" ]; then
     verify_waraqa "$destination/waraqa/v1"
 else
     staging=$(mktemp -d "$destination/waraqa/.download-XXXXXX")
-    curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 --max-time 900 --max-filesize 24262301 \
+    curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 --max-time 900 --max-filesize "$V1_BYTES" \
         https://huggingface.co/ieasybooks-org/waraqa/resolve/v1/models/v1.onnx -o "$staging/v1.onnx"
-    curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 --max-time 900 --max-filesize 4826590 \
+    curl --fail --location --silent --show-error --retry 3 --connect-timeout 30 --max-time 900 --max-filesize "$LINES_BYTES" \
         https://huggingface.co/ieasybooks-org/waraqa/resolve/v1/book/lines.onnx -o "$staging/lines.onnx"
     verify_waraqa "$staging"
     chmod 755 "$staging"
@@ -38,6 +43,6 @@ else
     staging=
 fi
 
-mkdir -p "$destination/licenses"
-cp -R "$script_directory/licenses/waraqa/." "$destination/licenses/"
+mkdir -p "$destination/waraqa-licenses"
+cp -R "$script_directory/licenses/waraqa/." "$destination/waraqa-licenses/"
 printf 'Verified Waraqa v1 models in %s\n' "$destination"

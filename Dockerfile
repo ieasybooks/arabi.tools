@@ -17,7 +17,7 @@ COPY deploy/onnxruntime.sh deploy/tashkeel-models.sh deploy/waraqa-models.sh /de
 COPY deploy/licenses/ /deploy/licenses/
 RUN sh /deploy/onnxruntime.sh "$TARGETARCH" /onnxruntime \
     && sh /deploy/tashkeel-models.sh /models \
-    && sh /deploy/waraqa-models.sh /waraqa-models
+    && sh /deploy/waraqa-models.sh /models
 
 FROM rust:1.99.1-trixie AS builder
 ENV CARGO_TARGET_DIR=/build/target
@@ -59,8 +59,8 @@ COPY --from=models /onnxruntime/ThirdPartyNotices.txt /usr/share/doc/onnxruntime
 COPY --from=models /models/shakkelha/ ./models/shakkelha/
 COPY --from=models /models/catt/ ./models/catt/
 COPY --from=models /models/licenses/ /usr/share/doc/tashkeel/
-COPY --from=models /waraqa-models/waraqa/ ./models/waraqa/
-COPY --from=models /waraqa-models/licenses/ /usr/share/doc/waraqa/
+COPY --from=models /models/waraqa/ ./models/waraqa/
+COPY --from=models /models/waraqa-licenses/ /usr/share/doc/waraqa/
 USER arlang
 ENV HOST=0.0.0.0 PORT=3000 TMPDIR=/tmp
 ENV TASHKEEL_MODEL_CACHE=/app/models WARAQA_MODEL_CACHE=/app/models ORT_DYLIB_PATH=/app/libonnxruntime.so

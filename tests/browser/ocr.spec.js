@@ -86,7 +86,7 @@ for (const locale of [
   });
 
   test(`OCR Waraqa model picker, 25-page cap, and local run in ${locale.code}`, async ({ page }) => {
-    test.skip(!process.env.WARAQA_MODEL_CACHE, "WARAQA_MODEL_CACHE is not set");
+    test.skip(!process.env.WARAQA_MODEL_CACHE && !process.env.CI, "WARAQA_MODEL_CACHE is not set");
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await open(page);
@@ -96,17 +96,37 @@ for (const locale of [
     await expect(page.locator(".dropzone-hint")).toContainText(locale.waraqaHint);
     await expect(page.locator("[data-workspace='ocr'] > .privacy-note")).toContainText(locale.waraqaPrivacy);
 
+    // Selected model persists in sessionStorage across reloads with matching limits and privacy text.
+    await page.reload();
+    await expect(page.getByRole("radio", { name: locale.waraqa, exact: true })).toBeChecked();
+    await expect(page.locator(".dropzone-hint")).toContainText(locale.waraqaHint);
+    await expect(page.locator("[data-workspace='ocr'] > .privacy-note")).toContainText(locale.waraqaPrivacy);
+
     const file = page.getByLabel(locale.file, { exact: true });
     await file.setInputFiles({ name: "too-many-waraqa.pdf", mimeType: "application/pdf", buffer: pdf(26) });
     await page.getByRole("button", { name: locale.submit, exact: true }).click();
     await expect(page.getByRole("alert")).toHaveText(locale.waraqaCap);
 
-    await file.setInputFiles({ name: "two-pages.pdf", mimeType: "application/pdf", buffer: pdf(2) });
+    const arabicPng = await readFile(new URL("../fixtures/arabic_ocr.png", import.meta.url));
+    await file.setInputFiles({ name: "arabic_ocr.png", mimeType: "image/png", buffer: arabicPng });
     await page.getByRole("button", { name: locale.submit, exact: true }).click();
     await expect(page.locator(".submission-status")).toHaveText(locale.done, { timeout: 60_000 });
-    await expect(page.locator("[data-result='ocr']")).toHaveAttribute("data-model-value", "waraqa");
+    await expect(page.locator("#upload-form")).toHaveAttribute("data-collapsed", "");
+    await expect(page.locator("[data-result='ocr']")).toHaveAttribute("data-model", locale.waraqa);
     await expect(page.locator("[data-result='ocr'] .privacy-note")).toContainText(locale.waraqaPrivacy);
-    await expect(page.locator("[data-ocr-position]")).toContainText("2");
+    const recognized = await page.locator("[data-ocr-page-text]").first().innerText();
+    expect(recognized.replace(/[\u064b-\u065f\u0670]/g, "")).toContain("اللغة العربية");
+    expect(/[\u064b-\u065f\u0670]/.test(recognized)).toBe(true);
+
+    // Switching models after completion unfolds the bar and labels the prior result while re-running.
+    const drive = page.getByRole("radio", { name: "Google Drive", exact: true });
+    await drive.check();
+    await expect(page.locator("#upload-form")).not.toHaveAttribute("data-collapsed");
+    await expect(page.locator("#upload-form [type=submit]")).toHaveClass(/\bprimary\b/);
+    await page.getByRole("button", { name: locale.submit, exact: true }).click();
+    await expect(page.locator(".previous-result")).toContainText(locale.waraqa);
+    await expect(page.locator(".submission-status")).toHaveText(locale.done, { timeout: 30_000 });
+    await expect(page.locator("[data-result='ocr']")).toHaveAttribute("data-model", "Google Drive");
     expect(errors).toEqual([]);
   });
 

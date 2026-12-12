@@ -41,11 +41,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         <section class="workspace">
             <div class="container workspace-layout">
                 <div class="workspace-entry">
-                    if !ocr.is_available() {
-                        <div class="workspace-card">
-                            <p class="notice" role="status">(text.unavailable)</p>
-                        </div>
-                    } else {
+                    if let Some(default_engine) = ocr.default_engine() {
                         match ocr.queue.availability(client_ip(cx)) {
                             Err(rejection) => {
                                 <div class="workspace-card">
@@ -63,9 +59,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 </div>
                             }
                             Ok(()) => {
-                                upload_form(locale: locale)
+                                upload_form(locale: locale, default_engine: default_engine)
                             }
                         }
+                    } else {
+                        <div class="workspace-card">
+                            <p class="notice" role="status">(text.unavailable)</p>
+                        </div>
                     }
                 </div>
             </div>
@@ -80,11 +80,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
 /// This input stays mounted while the shard observes only the accepted job.
 #[component]
-async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
+async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
     let workspace = &locale.text().workspace;
     let ocr = app_context::<Ocr>(cx);
-    let default_engine = ocr.default_engine().unwrap_or(Engine::Drive);
+    let all_available = Engine::ALL
+        .into_iter()
+        .all(|engine| ocr.engine_available(engine));
     let job = signal(cx, String::new);
     Ok(view! {
         <div
@@ -108,10 +110,6 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                 data-too-large=(locale.too_large())
                 data-failed=(text.upload_failed)
                 data-model-unavailable=(text.model_unavailable)
-                data-limits-drive=(locale.ocr_limits(Engine::Drive))
-                data-limits-waraqa=(locale.ocr_limits(Engine::Waraqa))
-                data-privacy-drive=(locale.ocr_privacy(Engine::Drive))
-                data-privacy-waraqa=(locale.ocr_privacy(Engine::Waraqa))
                 data-uploading=(text.uploading)
                 data-reserving=(workspace.reserving)
                 data-validating=(workspace.validating)
@@ -142,6 +140,9 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                         (text.submit)
                     </button>
                 </div>
+                if !all_available {
+                    <p class="hint model-unavailable">(text.partial_unavailable)</p>
+                }
                 <p id="upload-error" class="error" role="alert" hidden=(true)></p>
                 <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
                 <div class="upload-progress" hidden=(true)>
@@ -155,9 +156,7 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                     )
                 </div>
             </form>
-            crate::workspace::privacy_note(
-                text: locale.ocr_privacy(default_engine).to_owned()
-            )
+            crate::workspace::privacy_note(text: locale.ocr_privacy(default_engine))
             crate::workspace::bridge(job: job.clone())
             <div class="workspace-observer" hidden=(true)>
                 jobs::job::observe(job: $(job.get()))
@@ -168,46 +167,35 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
     })
 }
 
-/// The OCR engine: a quiet group of native radios after a small label, under a note when one
-/// engine is unavailable.
+/// The OCR engine: a quiet group of native radios after a small label.
 #[component]
 async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
     let ocr = app_context::<Ocr>(cx);
-    let drive = ocr.engine_available(Engine::Drive);
-    let waraqa = ocr.engine_available(Engine::Waraqa);
     Ok(view! {
-        <div class="ocr-models-bar">
-            if !drive || !waraqa {
-                <p class="hint model-unavailable">(text.model_unavailable)</p>
+        <fieldset class="model-choice">
+            <legend class="visually-hidden">(text.model)</legend>
+            <span class="model-choice-label" aria-hidden="true">(text.model)</span>
+            for engine in Engine::ALL {
+                <label>
+                    <input
+                        type="radio"
+                        name="model"
+                        value=(engine.as_str())
+                        data-limits=(locale.ocr_limits(engine))
+                        data-privacy=(locale.ocr_privacy(engine))
+                        checked=(selected == engine)
+                        disabled=(!ocr.engine_available(engine))
+                    >
+                    <bdi
+                        lang=(if engine == Engine::Drive { "en" } else { locale.code() })
+                        dir=(if engine == Engine::Drive { "ltr" } else { locale.dir() })
+                    >
+                        (locale.ocr_engine(engine))
+                    </bdi>
+                </label>
             }
-            <fieldset class="diacritize-models ocr-models">
-                <legend class="visually-hidden">(text.model)</legend>
-                <span class="diacritize-models-label" aria-hidden="true">
-                    (text.model)
-                </span>
-                <label>
-                    <input
-                        type="radio"
-                        name="model"
-                        value=(Engine::Drive.as_str())
-                        checked=(selected == Engine::Drive)
-                        disabled=(!drive)
-                    >
-                    <bdi lang="en" dir="ltr">(text.drive)</bdi>
-                </label>
-                <label>
-                    <input
-                        type="radio"
-                        name="model"
-                        value=(Engine::Waraqa.as_str())
-                        checked=(selected == Engine::Waraqa)
-                        disabled=(!waraqa)
-                    >
-                    <bdi lang=(locale.code()) dir=(locale.dir())>(text.waraqa)</bdi>
-                </label>
-            </fieldset>
-        </div>
+        </fieldset>
     })
 }
 

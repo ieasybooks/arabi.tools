@@ -11,7 +11,12 @@ on:
       - src/**/*.css
       - src/**/*.mjs
       - src/app/vendor/**
+      - src/app/ocr.rs
       - src/app/ocr/**
+      - src/tools/ocr.rs
+      - src/tools/onnx.rs
+      - src/tools/pool.rs
+      - tests/fixtures/arabic_ocr.png
       - compose.yaml
       - deploy/**
       - Cargo.toml

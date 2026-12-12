@@ -397,10 +397,10 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
         if !shakkelha || !catt {
             <p class="hint model-unavailable">(text.model_unavailable)</p>
         }
-        <fieldset class="diacritize-models">
+        <fieldset class="model-choice">
             <legend class="visually-hidden">(text.model)</legend>
             // The legend names the group; this shows the same word in the row in every engine.
-            <span class="diacritize-models-label" aria-hidden="true">(text.model)</span>
+            <span class="model-choice-label" aria-hidden="true">(text.model)</span>
             <label>
                 <input
                     type="radio"

@@ -55,7 +55,7 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
     let id = path_param::<Id>(cx)?.clone();
     let locale = Locale::of(cx);
     crate::workspace::private_response(cx);
-    let exists = app_context::<Ocr>(cx).queue.watch(&id).is_some();
+    let exists = app_context::<Ocr>(cx).queue.contains(&id);
     Ok(view! {
         <script src=(COPY_SCRIPT) defer=(true)></script>
         <script src=(SEARCH_SCRIPT) defer=(true)></script>
@@ -168,6 +168,7 @@ fn status_message(locale: Locale, status: &Status<Document>) -> String {
 
 #[component]
 async fn job_status(
+    cx: &Cx,
     locale: Locale,
     id: JobId,
     status: Status<Document>,
@@ -246,7 +247,12 @@ async fn job_status(
                 result(locale: locale, id: id, document: document)
             } else if !embedded {
                 // The job's own page has no input to carry the line before a result.
-                crate::workspace::privacy_note(text: text.privacy.to_owned())
+                let ocr = app_context::<Ocr>(cx);
+                let engine = ocr
+                    .job_engine(&id)
+                    .or_else(|| ocr.default_engine())
+                    .unwrap_or(Engine::Drive);
+                crate::workspace::privacy_note(text: locale.ocr_privacy(engine))
             }
         </div>
         if finished {
@@ -302,7 +308,6 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
             data-result="ocr"
             data-job-id=(id.to_string())
             data-model=(locale.ocr_engine(document.engine))
-            data-model-value=(document.engine.as_str())
             data-labels=(labels)
             data-pdf-module=(PDF_MODULE)
             data-pdf-worker=(PDF_WORKER)
@@ -325,9 +330,7 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
                 source_panel(locale: locale, id: id.clone())
                 text_panel(locale: locale, document: document.clone())
             </div>
-            crate::workspace::privacy_note(
-                text: locale.ocr_privacy(document.engine).to_owned()
-            )
+            crate::workspace::privacy_note(text: locale.ocr_privacy(document.engine))
         </div>
     })
 }
@@ -598,35 +601,46 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
     };
-    let refused = |problem, engine| {
+    let error = |status, message: String| {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
+            status,
             Json(Reply::Error {
-                error: locale.document_problem(problem, engine),
+                error: message,
                 job: None,
             }),
         )
     };
-    let default_engine = ocr.default_engine().unwrap_or(Engine::Drive);
-    let (upload, file_name, model) = match receive(&mut form).await? {
+    let text = &locale.text().ocr;
+    let (upload, file_name, engine) = match receive(&mut form, ocr).await? {
         Ok(received) => received,
-        Err(problem) => return Ok(refused(problem, default_engine)),
-    };
-    let engine = match chosen_engine(cx, model.as_deref()) {
-        Ok(engine) => engine,
-        Err((status, message)) => {
-            return Ok((
-                status,
-                Json(Reply::Error {
-                    error: message.to_owned(),
-                    job: None,
-                }),
+        Err(UploadProblem::Document(problem)) => {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                locale.document_problem(problem),
             ));
         }
+        Err(UploadProblem::InvalidModel) => {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                text.choose_model.to_owned(),
+            ));
+        }
+        Err(UploadProblem::UnavailableModel) => {
+            return Ok(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                text.model_unavailable.to_owned(),
+            ));
+        }
+        Err(UploadProblem::UnavailableTool) => return Ok(unavailable(cx)),
     };
     let upload = match ocr.validate(upload, engine).await {
         Ok(upload) => upload,
-        Err(problem) => return Ok(refused(problem, engine)),
+        Err(problem) => {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                locale.document_problem(problem),
+            ));
+        }
     };
     Ok(
         match ocr.submit(reservation, upload, download_name(&file_name), engine) {
@@ -651,65 +665,67 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     )
 }
 
-fn chosen_engine(cx: &Cx, value: Option<&str>) -> Result<Engine, (StatusCode, &'static str)> {
-    let text = &Locale::of(cx).text().ocr;
-    let ocr = app_context::<Ocr>(cx);
-    let engine = match value {
-        Some(value) => value
-            .trim()
-            .parse()
-            .map_err(|()| (StatusCode::UNPROCESSABLE_ENTITY, text.choose_model))?,
-        None => ocr
-            .default_engine()
-            .ok_or((StatusCode::SERVICE_UNAVAILABLE, text.unavailable))?,
-    };
-    if !ocr.engine_available(engine) {
-        return Err((StatusCode::SERVICE_UNAVAILABLE, text.model_unavailable));
-    }
-    Ok(engine)
+enum UploadProblem {
+    Document(DocumentProblem),
+    InvalidModel,
+    UnavailableModel,
+    UnavailableTool,
 }
 
 async fn receive(
     form: &mut Multipart,
-) -> Result<Result<(UploadedDocument, String, Option<String>), DocumentProblem>> {
+    ocr: &Ocr,
+) -> Result<Result<(UploadedDocument, String, Engine), UploadProblem>> {
     let mut received = None;
-    let mut model = None;
+    let mut engine = None;
     while let Some(mut field) = form.next_field().await? {
         match field.name() {
             Some("model") => {
-                if model.is_some() {
-                    return Ok(Err(DocumentProblem::WrongType));
+                if engine.is_some() {
+                    return Ok(Err(UploadProblem::InvalidModel));
                 }
                 // Model identifiers are short; never collect an arbitrary multipart field.
                 let mut bytes = Vec::new();
                 while let Some(chunk) = field.chunk().await? {
                     if bytes.len() + chunk.len() > 32 {
-                        return Ok(Err(DocumentProblem::WrongType));
+                        return Ok(Err(UploadProblem::InvalidModel));
                     }
                     bytes.extend_from_slice(&chunk);
                 }
-                model = Some(String::from_utf8(bytes).unwrap_or_default());
+                let Ok(value) = String::from_utf8(bytes) else {
+                    return Ok(Err(UploadProblem::InvalidModel));
+                };
+                let Ok(chosen) = value.trim().parse::<Engine>() else {
+                    return Ok(Err(UploadProblem::InvalidModel));
+                };
+                if !ocr.engine_available(chosen) {
+                    return Ok(Err(UploadProblem::UnavailableModel));
+                }
+                engine = Some(chosen);
             }
             Some("file") => {
                 if received.is_some() {
-                    return Ok(Err(DocumentProblem::WrongType));
+                    return Ok(Err(UploadProblem::Document(DocumentProblem::WrongType)));
                 }
                 let name = field.file_name().unwrap_or_default().to_owned();
                 let document = match UploadedDocument::new(&name) {
                     Ok(document) => document,
-                    Err(problem) => return Ok(Err(problem)),
+                    Err(problem) => return Ok(Err(UploadProblem::Document(problem))),
                 };
                 if !save(&mut field, &document.path).await? {
-                    return Ok(Err(DocumentProblem::TooLarge));
+                    return Ok(Err(UploadProblem::Document(DocumentProblem::TooLarge)));
                 }
                 received = Some((document, name));
             }
             _ => {}
         }
     }
+    let Some(engine) = engine.or_else(|| ocr.default_engine()) else {
+        return Ok(Err(UploadProblem::UnavailableTool));
+    };
     Ok(received
-        .map(|(document, name)| (document, name, model))
-        .ok_or(DocumentProblem::Missing))
+        .map(|(document, name)| (document, name, engine))
+        .ok_or(UploadProblem::Document(DocumentProblem::Missing)))
 }
 
 async fn save(field: &mut Field<'_>, path: &std::path::Path) -> Result<bool> {

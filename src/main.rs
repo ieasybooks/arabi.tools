@@ -51,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
     let assets =
         AssetBundle::load().context("loading the asset bundle (run `topcoat asset bundle`)")?;
     let router = app::router(
-        &config,
+        config.client_ip_header.as_ref(),
         transcription.clone(),
         ocr.clone(),
         diacritization.clone(),
@@ -107,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("stopping: no new jobs, letting running ones finish");
         tokio::join!(
             transcription.queue.shutdown(SHUTDOWN_GRACE),
-            // Stop new OCR pages immediately and let active Drive calls clean up.
+            // Stop new OCR pages immediately and let active Drive and Waraqa jobs finish cleanup.
             ocr.queue.shutdown(Duration::ZERO),
             diacritization.queue.shutdown(Duration::ZERO),
             // The startup probe also gets to finish deleting its Drive document.

@@ -422,6 +422,11 @@ impl<R: Send + Sync + 'static> Queue<R> {
         })
     }
 
+    /// Whether a job still exists, without watching or refreshing it.
+    pub fn contains(&self, id: &JobId) -> bool {
+        self.lock().jobs.contains_key(id)
+    }
+
     /// Whether a job still exists and has not ended, without watching or refreshing it.
     pub fn is_unfinished(&self, id: &JobId) -> bool {
         self.lock()
@@ -784,6 +789,10 @@ pub struct Upload<R: Send + Sync + 'static> {
 }
 
 impl<R: Send + Sync + 'static> Upload<R> {
+    pub fn id(&self) -> &JobId {
+        &self.id
+    }
+
     /// Queues the job to run `work`, which reports progress through the given handle and
     /// returns the result. An error is logged and the job shows as failed.
     pub fn submit<W, F>(mut self, work: W) -> Result<(), Rejection>

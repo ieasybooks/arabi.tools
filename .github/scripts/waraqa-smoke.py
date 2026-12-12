@@ -4,23 +4,24 @@
 import argparse
 import http.cookiejar
 import json
-import struct
+import pathlib
+import re
 import time
 import urllib.error
 import urllib.request
-import zlib
+
+FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "tests/fixtures/arabic_ocr.png"
+DIACRITICS = re.compile(r"[\u064b-\u065f\u0670]")
+WARAQA_RADIO = re.compile(r'<input\b[^>]*\bvalue="waraqa"[^>]*>')
 
 
-def blank_png(width: int = 128, height: int = 128) -> bytes:
-    """Build a valid white RGB PNG using only the Python standard library."""
-    raw = b"".join(b"\x00" + b"\xff" * (width * 3) for _ in range(height))
+def strip_diacritics(text: str) -> str:
+    return DIACRITICS.sub("", text)
 
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+def waraqa_ready(html: str) -> bool:
+    match = WARAQA_RADIO.search(html)
+    return match is not None and "disabled" not in match.group(0)
 
 
 def multipart(fields: dict[str, str], file_name: str, file_bytes: bytes, content_type: str) -> tuple[bytes, str]:
@@ -57,7 +58,7 @@ def main() -> None:
             return response.read(512 * 1024)
 
     deadline = time.monotonic() + 120
-    while 'id="upload-form"' not in get("/ocr").decode("utf-8"):
+    while not waraqa_ready(get("/ocr").decode("utf-8")):
         if time.monotonic() >= deadline:
             raise RuntimeError("The image's Waraqa OCR model did not initialize")
         time.sleep(0.5)
@@ -66,7 +67,12 @@ def main() -> None:
     with opener.open(req, timeout=15) as response:
         reservation = json.loads(response.read().decode("utf-8"))
 
-    body, content_type = multipart({"model": "waraqa"}, "blank.png", blank_png(), "image/png")
+    body, content_type = multipart(
+        {"model": "waraqa"},
+        FIXTURE.name,
+        FIXTURE.read_bytes(),
+        "image/png",
+    )
     upload_req = urllib.request.Request(
         base + reservation["upload"],
         data=body,
@@ -91,11 +97,20 @@ def main() -> None:
 
     if not isinstance(pages, list) or len(pages) != 1 or pages[0].get("page") != 1:
         raise RuntimeError(f"Unexpected Waraqa JSON output: {pages!r}")
+    content = pages[0].get("content", "")
+    plain = strip_diacritics(content)
+    if "بسم الله الرحمن الرحيم" not in plain or "اللغة العربية" not in plain:
+        raise RuntimeError(f"Unexpected Waraqa recognized text: {content!r}")
+    if not DIACRITICS.search(content):
+        raise RuntimeError(f"Expected Waraqa to preserve Arabic diacritics: {content!r}")
+
+    txt = get(job["next"] + "/document.txt").decode("utf-8")
+    if "اللغة العربية" not in strip_diacritics(txt):
+        raise RuntimeError(f"Unexpected Waraqa TXT output: {txt!r}")
     docx = get(job["next"] + "/document.docx")
     if not docx.startswith(b"PK"):
         raise RuntimeError("Waraqa DOCX download was not a valid archive")
-    _ = get(job["next"] + "/document.txt")
-    print("waraqa: real CPU OCR inference and TXT/DOCX/JSON downloads passed")
+    print("waraqa: real Arabic CPU OCR inference and TXT/DOCX/JSON downloads passed")
 
 
 if __name__ == "__main__":

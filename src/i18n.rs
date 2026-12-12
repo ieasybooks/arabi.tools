@@ -186,19 +186,16 @@ impl Locale {
         }
     }
 
-    pub fn document_problem(self, problem: DocumentProblem, engine: Engine) -> String {
+    pub fn document_problem(self, problem: DocumentProblem) -> String {
         let text = &self.text().ocr;
         match problem {
             DocumentProblem::Missing => text.missing.into(),
             DocumentProblem::WrongType => text.wrong_type.into(),
             DocumentProblem::Unreadable => text.unreadable.into(),
             DocumentProblem::TooLarge => self.too_large(),
-            DocumentProblem::TooManyPages => match self {
-                Self::Ar => format!(
-                    "الملف يتجاوز الحد الأقصى البالغ {} صفحة.",
-                    engine.max_pages()
-                ),
-                Self::En => format!("The file exceeds the {}-page limit.", engine.max_pages()),
+            DocumentProblem::TooManyPages(max_pages) => match self {
+                Self::Ar => format!("الملف يتجاوز الحد الأقصى البالغ {max_pages} صفحة."),
+                Self::En => format!("The file exceeds the {max_pages}-page limit."),
             },
         }
     }
@@ -211,36 +208,44 @@ impl Locale {
         }
     }
 
-    pub fn ocr_privacy(self, engine: Engine) -> &'static str {
-        let text = &self.text().ocr;
-        match engine {
-            Engine::Drive => text.privacy,
-            Engine::Waraqa => text.privacy_waraqa,
+    pub fn ocr_privacy(self, engine: Engine) -> String {
+        let minutes = keep_minutes();
+        match (self, engine) {
+            (Self::Ar, Engine::Drive) => format!(
+                "نرسل الصفحات إلى Google Drive لاستخراج النص ونحذفها منه فورًا بعد ذلك. نحذف ملفك عند انتهاء المهمة، والنتائج بعد {minutes} دقيقة."
+            ),
+            (Self::Ar, Engine::Waraqa) => format!(
+                "تُعالَج الصفحات على خادمنا بنموذج ورقة دون إرسالها إلى طرف ثالث. نحذف ملفك عند انتهاء المهمة، والنتائج بعد {minutes} دقيقة."
+            ),
+            (Self::En, Engine::Drive) => format!(
+                "Pages are sent to Google Drive for OCR and deleted right afterward. We delete your upload when the job ends and results after {minutes} minutes."
+            ),
+            (Self::En, Engine::Waraqa) => format!(
+                "Pages are processed on our server with Waraqa without sending them to a third party. We delete your upload when the job ends and results after {minutes} minutes."
+            ),
         }
     }
 
     pub fn ocr_limits(self, engine: Engine) -> String {
-        match (self, engine) {
-            (Self::Ar, Engine::Drive) => format!(
-                "ملف PDF أو JPG أو PNG واحد، حتى {} ميغابايت و{} صفحة. نتعرّف على اللغة تلقائيًا.",
-                max_megabytes(),
-                engine.max_pages()
-            ),
-            (Self::En, Engine::Drive) => format!(
-                "One PDF, JPG or PNG, up to {} MB and {} pages. The language is detected automatically.",
-                max_megabytes(),
-                engine.max_pages()
-            ),
-            (Self::Ar, Engine::Waraqa) => format!(
-                "ملف PDF أو JPG أو PNG واحد، حتى {} ميغابايت و{} صفحة. مخصّص للعربية ويحافظ على التشكيل.",
-                max_megabytes(),
-                engine.max_pages()
-            ),
-            (Self::En, Engine::Waraqa) => format!(
-                "One PDF, JPG or PNG, up to {} MB and {} pages. Built for Arabic and preserves diacritics.",
-                max_megabytes(),
-                engine.max_pages()
-            ),
+        let megabytes = max_megabytes();
+        let pages = engine.max_pages();
+        match self {
+            Self::Ar => {
+                let note = match engine {
+                    Engine::Drive => "نتعرّف على اللغة تلقائيًا.",
+                    Engine::Waraqa => "مخصّص للعربية ويحافظ على التشكيل.",
+                };
+                format!(
+                    "ملف PDF أو JPG أو PNG واحد، حتى {megabytes} ميغابايت و{pages} صفحة. {note}"
+                )
+            }
+            Self::En => {
+                let note = match engine {
+                    Engine::Drive => "The language is detected automatically.",
+                    Engine::Waraqa => "Built for Arabic and preserves diacritics.",
+                };
+                format!("One PDF, JPG or PNG, up to {megabytes} MB and {pages} pages. {note}")
+            }
         }
     }
 
@@ -515,6 +520,7 @@ pub struct OcrText {
     pub waraqa: &'static str,
     pub choose_model: &'static str,
     pub model_unavailable: &'static str,
+    pub partial_unavailable: &'static str,
     pub preview_title: &'static str,
     pub file_label: &'static str,
     pub choose_file: &'static str,
@@ -545,8 +551,6 @@ pub struct OcrText {
     pub wrong_file: &'static str,
     pub unreadable: &'static str,
     pub unavailable: &'static str,
-    pub privacy: &'static str,
-    pub privacy_waraqa: &'static str,
 }
 
 /// OCR review controls and local preview messages.
@@ -872,6 +876,7 @@ static AR: Text = Text {
         waraqa: "ورقة",
         choose_model: "اختر نموذج استخراج النص: Google Drive أو ورقة.",
         model_unavailable: "النموذج المختار غير متاح مؤقتًا. جرّب النموذج الآخر أو عُد لاحقًا.",
+        partial_unavailable: "أحد النماذج غير متاح مؤقتًا. يمكنك استخدام النموذج المتاح الآن.",
         preview_title: "النص صفحةً صفحة",
         file_label: "ملف PDF أو صورة",
         choose_file: "اختر ملف PDF أو صورة، أو اسحبه وأفلته هنا",
@@ -901,8 +906,6 @@ static AR: Text = Text {
         wrong_file: "الملف {name} ليس بصيغة PDF أو JPG أو PNG.",
         unreadable: "لم نتمكن من قراءة الملف. تأكد من سلامته وأنه غير محمي بكلمة مرور.",
         unavailable: "أداة استخراج النص غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
-        privacy: "نرسل الصفحات إلى Google Drive لاستخراج النص ونحذفها منه فورًا بعد ذلك. نحذف ملفك عند انتهاء المهمة، والنتائج بعد 30 دقيقة.",
-        privacy_waraqa: "تُعالَج الصفحات على خادمنا بنموذج ورقة دون إرسالها إلى طرف ثالث. نحذف ملفك عند انتهاء المهمة، والنتائج بعد 30 دقيقة.",
     },
 };
 
@@ -1133,6 +1136,7 @@ static EN: Text = Text {
         waraqa: "Waraqa",
         choose_model: "Choose an OCR model: Google Drive or Waraqa.",
         model_unavailable: "The selected model is temporarily unavailable. Try the other model or return later.",
+        partial_unavailable: "One model is temporarily unavailable. You can use the available model now.",
         preview_title: "Text by page",
         file_label: "PDF or image file",
         choose_file: "Choose a PDF or image, or drop it here",
@@ -1162,38 +1166,5 @@ static EN: Text = Text {
         wrong_file: "{name} is not a PDF, JPG or PNG file.",
         unreadable: "We could not read this file. Check that it is valid and is not password protected.",
         unavailable: "Text recognition is temporarily unavailable. Please try again later.",
-        privacy: "Pages are sent to Google Drive for OCR and deleted right afterward. We delete your upload when the job ends and results after 30 minutes.",
-        privacy_waraqa: "Pages are processed on our server with Waraqa without sending them to a third party. We delete your upload when the job ends and results after 30 minutes.",
     },
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ocr_page_limits_and_messages_distinguish_drive_and_waraqa() {
-        assert!(
-            Locale::Ar
-                .document_problem(DocumentProblem::TooManyPages, Engine::Drive)
-                .contains("1000")
-        );
-        assert!(
-            Locale::En
-                .document_problem(DocumentProblem::TooManyPages, Engine::Drive)
-                .contains("1000-page")
-        );
-        assert!(
-            Locale::Ar
-                .document_problem(DocumentProblem::TooManyPages, Engine::Waraqa)
-                .contains("25")
-        );
-        assert!(
-            Locale::En
-                .document_problem(DocumentProblem::TooManyPages, Engine::Waraqa)
-                .contains("25-page")
-        );
-        assert!(Locale::Ar.ocr_limits(Engine::Waraqa).contains("25 صفحة"));
-        assert!(Locale::En.ocr_limits(Engine::Waraqa).contains("25 pages"));
-    }
-}

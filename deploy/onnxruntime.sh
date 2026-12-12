@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the official CPU runtime for tashkeel 0.1.0 (ONNX Runtime API 31).
+# Install the official CPU runtime for tashkeel 0.1.0 and waraqa 0.1.0 (ONNX Runtime API 31).
 set -eu
 architecture=${1:?Pass amd64 or arm64}
 destination=${2:?Pass an output directory}

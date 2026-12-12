@@ -27,7 +27,8 @@ pub struct Config {
     /// Header carrying the visitor's address, set by the one proxy in front of the app
     /// (`CLIENT_IP_HEADER`, e.g. `CF-Connecting-IP`). Unset uses the connection's address.
     pub client_ip_header: Option<HeaderName>,
-    /// OCR credentials parsed independently; invalid or missing settings disable only OCR.
+    /// Google Drive OCR credentials parsed independently; invalid or missing settings disable
+    /// only Drive OCR.
     pub drive: Option<DriveConfig>,
     /// Optional `PDFium` path for local development (`TAHWEEL_PDFIUM`).
     pub pdfium_library: Option<PathBuf>,
@@ -78,23 +79,23 @@ impl Config {
                 match drive_config(&json) {
                     Ok(config) => Some(config),
                     Err(error) => {
-                        tracing::warn!("OCR unavailable: {error}");
+                        tracing::warn!("Drive OCR unavailable: {error}");
                         None
                     }
                 }
             }),
-            pdfium_library: env::var_os("TAHWEEL_PDFIUM").map(PathBuf::from),
-            tashkeel_model_cache: env::var_os("TASHKEEL_MODEL_CACHE")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from),
-            waraqa_model_cache: env::var_os("WARAQA_MODEL_CACHE")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from),
-            onnxruntime_library: env::var_os("ORT_DYLIB_PATH")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from),
+            pdfium_library: opt_path("TAHWEEL_PDFIUM"),
+            tashkeel_model_cache: opt_path("TASHKEEL_MODEL_CACHE"),
+            waraqa_model_cache: opt_path("WARAQA_MODEL_CACHE"),
+            onnxruntime_library: opt_path("ORT_DYLIB_PATH"),
         })
     }
+}
+
+fn opt_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 fn wit_tokens(vars: impl Iterator<Item = (String, String)>) -> anyhow::Result<Vec<WitTokens>> {

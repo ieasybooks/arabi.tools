@@ -27,16 +27,10 @@
     app.store(attemptKey, null);
     const selectedModel = () => models.find(radio => radio.checked && !unavailable.has(radio));
     const syncModel = () => {
-      if (!models.length) return;
-      const model = selectedModel()?.value;
-      if (hint) {
-        const text = model === 'waraqa' ? form.dataset.limitsWaraqa : form.dataset.limitsDrive;
-        if (text) hint.textContent = text;
-      }
-      if (privacy) {
-        const text = model === 'waraqa' ? form.dataset.privacyWaraqa : form.dataset.privacyDrive;
-        if (text) privacy.textContent = text;
-      }
+      const selected = selectedModel();
+      if (!selected) return;
+      if (hint && selected.dataset.limits) hint.textContent = selected.dataset.limits;
+      if (privacy && selected.dataset.privacy) privacy.textContent = selected.dataset.privacy;
     };
     if (models.length) {
       const storedModel = app.stored(modelKey);

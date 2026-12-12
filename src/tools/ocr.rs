@@ -1,35 +1,36 @@
 //! PDF and image OCR through Google Drive (Tahweel) and local Waraqa v1 CPU models.
 
-mod waraqa_pool;
-
-use std::fmt;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, bail, ensure};
-use image::{DynamicImage, Rgb, RgbImage};
+use image::{DynamicImage, GrayImage, Luma};
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium, PdfiumError};
 use tahweel::{DocumentStatus, Event, Format, Input, OutputWriter, Tahweel};
 use tahweel_drive::{DriveAuth, DriveConfig, DriveRecognizer, ServiceAccountKey};
 use tempfile::TempDir;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+use waraqa::{InferenceOptions, LineCrop, Model as WaraqaModel, Waraqa, models as waraqa_models};
 
-use crate::queue::{Progress, Queue, Rejection, Slots, Upload};
-use waraqa_pool::WaraqaPool;
+use crate::queue::{JobId, Progress, Queue, Rejection, Slots, Upload};
+use crate::tools::pool::EnginePool;
 
 pub use super::{KEEP_FINISHED, MAX_UPLOAD_BYTES};
-pub const MAX_PAGES: usize = 1_000;
-pub const MAX_WARAQA_PAGES: usize = 25;
 pub const EXTENSIONS: [&str; 4] = ["pdf", "jpg", "jpeg", "png"];
 
+const MAX_DRIVE_PAGES: usize = 1_000;
+const MAX_WARAQA_PAGES: usize = 25;
 /// Maximum concurrent local Waraqa engines so CPU and memory remain bounded under load.
 const MAX_WARAQA_ENGINES: usize = 2;
 /// PDF rasterization DPI matching Waraqa's training and reference pipeline.
 const WARAQA_PDF_DPI: f64 = 200.0;
 /// Maximum rendered page side in pixels for Waraqa PDF pages.
 const WARAQA_PDF_MAX_SIDE: f64 = 2_200.0;
+
+type WaraqaPool = EnginePool<(), Waraqa>;
 
 /// Selectable OCR backend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -51,15 +52,9 @@ impl Engine {
 
     pub const fn max_pages(self) -> usize {
         match self {
-            Self::Drive => MAX_PAGES,
+            Self::Drive => MAX_DRIVE_PAGES,
             Self::Waraqa => MAX_WARAQA_PAGES,
         }
-    }
-}
-
-impl fmt::Display for Engine {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -82,6 +77,7 @@ pub struct Ocr {
     recognizer: Arc<OnceLock<DriveRecognizer>>,
     waraqa: Arc<OnceLock<Arc<WaraqaPool>>>,
     waraqa_init: Arc<Semaphore>,
+    job_engines: Arc<Mutex<HashMap<JobId, Engine>>>,
     pdfium_library: Option<PathBuf>,
     /// Preflight runs before queueing; keep many simultaneous uploads from decoding at once.
     validation: Arc<Semaphore>,
@@ -120,7 +116,7 @@ pub enum DocumentProblem {
     Missing,
     WrongType,
     TooLarge,
-    TooManyPages,
+    TooManyPages(usize),
     Unreadable,
 }
 
@@ -149,6 +145,7 @@ impl Ocr {
             recognizer: Arc::default(),
             waraqa: Arc::default(),
             waraqa_init: Arc::new(Semaphore::new(1)),
+            job_engines: Arc::default(),
             pdfium_library: None,
             validation: Arc::new(Semaphore::new(1)),
         }
@@ -179,7 +176,7 @@ impl Ocr {
         // Token validation alone does not detect accounts without Drive storage. A blank
         // page exercises conversion, export and deletion before accepting any uploads.
         let mut image = std::io::Cursor::new(Vec::new());
-        image::GrayImage::from_pixel(128, 128, image::Luma([255]))
+        GrayImage::from_pixel(128, 128, Luma([255]))
             .write_to(&mut image, image::ImageFormat::Png)?;
         recognizer
             .recognize_page(&tahweel::PageImage::new(
@@ -203,12 +200,12 @@ impl Ocr {
         runtime_path: Option<PathBuf>,
     ) -> anyhow::Result<()> {
         let permit = self.waraqa_init.clone().acquire_owned().await?;
-        let waraqa = self.waraqa.clone();
+        let waraqa = Arc::clone(&self.waraqa);
         let cache_dir = cache_dir.to_owned();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             ensure!(waraqa.get().is_none(), "Waraqa OCR was already initialized");
-            let pool = WaraqaPool::load(
+            let pool = load_waraqa_pool(
                 &cache_dir,
                 runtime_path.as_deref(),
                 MAX_WARAQA_ENGINES.min(super::limits().running),
@@ -228,18 +225,25 @@ impl Ocr {
     }
 
     pub fn is_available(&self) -> bool {
-        self.engine_available(Engine::Drive) || self.engine_available(Engine::Waraqa)
+        Engine::ALL
+            .into_iter()
+            .any(|engine| self.engine_available(engine))
     }
 
-    /// Default engine for visitors: Google Drive when ready, otherwise Waraqa if available.
+    /// Default engine for visitors: first available engine in [`Engine::ALL`].
     pub fn default_engine(&self) -> Option<Engine> {
-        if self.engine_available(Engine::Drive) {
-            Some(Engine::Drive)
-        } else if self.engine_available(Engine::Waraqa) {
-            Some(Engine::Waraqa)
-        } else {
-            None
-        }
+        Engine::ALL
+            .into_iter()
+            .find(|&engine| self.engine_available(engine))
+    }
+
+    /// The engine chosen for `id`, once its upload has been accepted.
+    pub fn job_engine(&self, id: &JobId) -> Option<Engine> {
+        self.job_engines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .copied()
     }
 
     /// Checks the actual document against `engine`'s limits before it joins the queue. The
@@ -274,10 +278,26 @@ impl Ocr {
         name: String,
         engine: Engine,
     ) -> Result<(), Rejection> {
-        match engine {
+        let id = reservation.id().clone();
+        {
+            let mut engines = self
+                .job_engines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            engines.retain(|job_id, _| self.queue.contains(job_id));
+            engines.insert(id.clone(), engine);
+        }
+        let result = match engine {
             Engine::Drive => self.submit_drive(reservation, upload, name),
             Engine::Waraqa => self.submit_waraqa(reservation, upload, name),
+        };
+        if result.is_err() {
+            self.job_engines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
         }
+        result
     }
 
     fn submit_drive(
@@ -290,6 +310,7 @@ impl Ocr {
             return Err(Rejection::Closed);
         };
         let library = self.pdfium_library.clone();
+        let max_pages = Engine::Drive.max_pages();
         reservation.submit_cancellable(move |progress, cancellation| async move {
             let mut builder = Tahweel::builder(recognizer)
                 .output(OutputWriter::new().formats([]))
@@ -302,7 +323,7 @@ impl Ocr {
             let report = |event| {
                 let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
                 if tracker.update(&event) {
-                    if tracker.total > MAX_PAGES {
+                    if tracker.total > max_pages {
                         cancellation.cancel();
                     }
                     progress.pages(tracker.done, tracker.total);
@@ -325,7 +346,7 @@ impl Ocr {
             let DocumentStatus::Converted { pages, .. } = document.status else {
                 bail!("OCR did not return pages");
             };
-            ensure!(pages.len() <= MAX_PAGES, "OCR exceeded the page limit");
+            ensure!(pages.len() <= max_pages, "OCR exceeded the page limit");
             tokio::task::spawn_blocking(move || render(name, Engine::Drive, pages)).await?
         })
     }
@@ -341,34 +362,71 @@ impl Ocr {
         };
         let library = self.pdfium_library.clone();
         reservation.submit_cancellable(move |progress, cancellation| async move {
-            let permit = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => bail!("OCR cancelled"),
-                permit = pool.permits.clone().acquire_owned() => permit?,
-            };
-            // Keep awaiting native work so the running slot and engine permit stay held until
-            // blocking inference finishes and the upload directory is removed.
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let pages = recognize_waraqa(
-                    &pool,
-                    &upload.path,
-                    library.as_deref(),
-                    &progress,
-                    &cancellation,
-                );
-                drop(upload.directory);
-                let pages = pages?;
-                check_cancelled(&cancellation)?;
-                render(name, Engine::Waraqa, pages)
-            })
-            .await?
+            pool.run_cancellable(
+                (),
+                cancellation.clone(),
+                || anyhow::anyhow!("OCR cancelled"),
+                move |engine| {
+                    let pages = recognize_waraqa(
+                        engine,
+                        &upload.path,
+                        library.as_deref(),
+                        &progress,
+                        &cancellation,
+                    );
+                    drop(upload.directory);
+                    let pages = pages?;
+                    check_cancelled(&cancellation)?;
+                    render(name, Engine::Waraqa, pages)
+                },
+            )
+            .await
         })
     }
 }
 
+fn load_waraqa_pool(
+    cache_dir: &Path,
+    runtime_path: Option<&Path>,
+    limit: usize,
+) -> anyhow::Result<WaraqaPool> {
+    ensure!(limit >= 1, "Waraqa OCR needs room for at least one engine");
+    let environment = crate::tools::onnx::environment(runtime_path)?;
+    let directory = waraqa_models::model_dir(WaraqaModel::V1, cache_dir);
+    let pool = EnginePool::new(
+        limit,
+        Box::new(move |()| {
+            waraqa_models::verify(WaraqaModel::V1, &directory)
+                .context("verifying Waraqa v1 models")?;
+            let mut engine = Waraqa::load_with_environment(
+                WaraqaModel::V1,
+                &directory,
+                &InferenceOptions {
+                    threads: 1,
+                    load_line_detector: true,
+                    auto_orient: true,
+                },
+                &environment,
+            )
+            .context("loading Waraqa v1 ONNX sessions")?;
+            // Blank page probes `lines.onnx` (returns early when no boxes are found), so probe
+            // `v1.onnx` directly as well before accepting uploads.
+            let blank = DynamicImage::ImageLuma8(GrayImage::from_pixel(128, 128, Luma([255])));
+            engine
+                .recognize_page(&blank)
+                .context("probing Waraqa v1 line detector")?;
+            engine
+                .recognize_line(&blank, LineCrop::None)
+                .context("probing Waraqa v1 recognizer")?;
+            Ok(engine)
+        }),
+    );
+    pool.warm(())?;
+    Ok(pool)
+}
+
 fn recognize_waraqa(
-    pool: &WaraqaPool,
+    engine: &mut Waraqa,
     path: &Path,
     library: Option<&Path>,
     progress: &Progress<Document>,
@@ -376,24 +434,20 @@ fn recognize_waraqa(
 ) -> anyhow::Result<Vec<String>> {
     check_cancelled(cancellation)?;
     let extension = extension(&path.to_string_lossy()).context("unsupported OCR file")?;
-    let mut lease = pool.borrow()?;
-    check_cancelled(cancellation)?;
     if extension == "pdf" {
         let pdfium = load_pdfium(library).context("loading PDFium")?;
-        let document = pdfium
-            .load_pdf_from_file(path, None)
-            .context("opening PDF document")?;
-        let total = usize::try_from(document.pages().len()).context("PDF page count")?;
-        ensure!(total > 0, "PDF document has no pages");
-        ensure!(total <= MAX_WARAQA_PAGES, "OCR exceeded the page limit");
+        let (document, total) = open_pdf_checked(&pdfium, path, Engine::Waraqa.max_pages())
+            .map_err(|problem| match problem {
+                DocumentProblem::TooManyPages(_) => anyhow::anyhow!("OCR exceeded the page limit"),
+                _ => anyhow::anyhow!("opening PDF document"),
+            })?;
         progress.pages(0, total);
         let mut pages = Vec::with_capacity(total);
         for index in 0..total {
             check_cancelled(cancellation)?;
             let image = render_pdf_page(&document, index)?;
             check_cancelled(cancellation)?;
-            let recognized = lease
-                .engine()
+            let recognized = engine
                 .recognize_page(&image)
                 .with_context(|| format!("recognizing PDF page {}", index + 1))?;
             pages.push(recognized.text());
@@ -408,35 +462,29 @@ fn recognize_waraqa(
             .context("detecting image format")?
             .decode()
             .context("decoding image")?;
-        let image = flatten_alpha(image);
         check_cancelled(cancellation)?;
-        let recognized = lease
-            .engine()
-            .recognize_page(&image)
-            .context("recognizing image")?;
+        let recognized = engine.recognize_page(&image).context("recognizing image")?;
         progress.pages(1, 1);
         Ok(vec![recognized.text()])
     }
 }
 
-/// Composites images with an alpha channel onto a white background so transparent PNGs render as
-/// dark ink on white paper rather than black-on-black after RGB conversion.
-fn flatten_alpha(image: DynamicImage) -> DynamicImage {
-    if !image.color().has_alpha() {
-        return image;
+fn open_pdf_checked<'a>(
+    pdfium: &'a Pdfium,
+    path: &Path,
+    max_pages: usize,
+) -> Result<(PdfDocument<'a>, usize), DocumentProblem> {
+    let document = pdfium
+        .load_pdf_from_file(path, None)
+        .map_err(|_| DocumentProblem::Unreadable)?;
+    let pages = usize::try_from(document.pages().len()).map_err(|_| DocumentProblem::Unreadable)?;
+    if pages > max_pages {
+        return Err(DocumentProblem::TooManyPages(max_pages));
     }
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let mut rgb = RgbImage::new(width, height);
-    for (dst, src) in rgb.pixels_mut().zip(rgba.pixels()) {
-        let alpha = u16::from(src[3]);
-        let inv = 255 - alpha;
-        let blend = |channel: u8| -> u8 {
-            u8::try_from((u16::from(channel) * alpha + 255 * inv + 127) / 255).unwrap_or(255)
-        };
-        *dst = Rgb([blend(src[0]), blend(src[1]), blend(src[2])]);
+    if pages == 0 {
+        return Err(DocumentProblem::Unreadable);
     }
-    DynamicImage::ImageRgb8(rgb)
+    Ok((document, pages))
 }
 
 fn render_pdf_page(document: &PdfDocument<'_>, index: usize) -> anyhow::Result<DynamicImage> {
@@ -497,17 +545,7 @@ fn check_document(
     let extension = extension(&path.to_string_lossy()).ok_or(DocumentProblem::WrongType)?;
     if extension == "pdf" {
         let pdfium = load_pdfium(library).map_err(|_| DocumentProblem::Unreadable)?;
-        let document = pdfium
-            .load_pdf_from_file(path, None)
-            .map_err(|_| DocumentProblem::Unreadable)?;
-        let pages =
-            usize::try_from(document.pages().len()).map_err(|_| DocumentProblem::Unreadable)?;
-        if pages > max_pages {
-            return Err(DocumentProblem::TooManyPages);
-        }
-        if pages == 0 {
-            return Err(DocumentProblem::Unreadable);
-        }
+        open_pdf_checked(&pdfium, path, max_pages)?;
     } else {
         let reader = image::ImageReader::open(path)
             .and_then(image::ImageReader::with_guessed_format)

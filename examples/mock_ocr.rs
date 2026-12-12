@@ -4,10 +4,10 @@
 use anyhow::Context;
 use arlang_tools::{
     app,
-    config::Config,
     queue::Slots,
     tools::{RUNNING_JOBS, diacritization::Diacritization, ocr::Ocr, transcription::Transcription},
 };
+use std::path::PathBuf;
 use std::time::Duration;
 use tafrigh_wit::WitConfig;
 use topcoat::{asset::AssetBundle, router::RouterService};
@@ -16,22 +16,20 @@ use topcoat::{asset::AssetBundle, router::RouterService};
 #[path = "../tests/support/drive.rs"]
 mod drive;
 
+fn opt_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let drive = drive::Drive::start_with_review(Duration::from_millis(750), true).await;
     let slots = Slots::new(RUNNING_JOBS);
-    let ocr = Ocr::new(
-        drive.config(),
-        std::env::var_os("TAHWEEL_TEST_PDFIUM").map(Into::into),
-        &slots,
-    )
-    .await?;
-    if let Some(cache) = std::env::var_os("WARAQA_MODEL_CACHE") {
-        ocr.initialize_waraqa(
-            std::path::Path::new(&cache),
-            std::env::var_os("ORT_DYLIB_PATH").map(Into::into),
-        )
-        .await?;
+    let runtime = opt_path("ORT_DYLIB_PATH");
+    let ocr = Ocr::new(drive.config(), opt_path("TAHWEEL_TEST_PDFIUM"), &slots).await?;
+    if let Some(cache) = opt_path("WARAQA_MODEL_CACHE") {
+        ocr.initialize_waraqa(&cache, runtime.clone()).await?;
     }
     ocr.queue.spawn_sweeper();
     let mut wit = WitConfig::new(["dev"]);
@@ -39,30 +37,14 @@ async fn main() -> anyhow::Result<()> {
     let transcription = Transcription::new(vec![("ar".into(), wit)], &slots).await?;
     transcription.queue.spawn_sweeper();
     let diacritization = Diacritization::unavailable(&slots);
-    if let Some(cache) = std::env::var_os("TASHKEEL_MODEL_CACHE") {
-        diacritization
-            .initialize(
-                std::path::Path::new(&cache),
-                std::env::var_os("ORT_DYLIB_PATH").map(Into::into),
-            )
-            .await?;
+    if let Some(cache) = opt_path("TASHKEEL_MODEL_CACHE") {
+        diacritization.initialize(&cache, runtime).await?;
     }
     diacritization.queue.spawn_sweeper();
-    let config = Config {
-        host: "127.0.0.1".into(),
-        port: std::env::var("MOCK_SITE_PORT")
-            .ok()
-            .and_then(|port| port.parse().ok())
-            .unwrap_or(3204),
-        wit_tokens: vec![],
-        wit_api_url: None,
-        client_ip_header: None,
-        drive: None,
-        pdfium_library: None,
-        tashkeel_model_cache: None,
-        waraqa_model_cache: None,
-        onnxruntime_library: None,
-    };
+    let port: u16 = std::env::var("MOCK_SITE_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(3204);
     // The example serves the same app assets as the normal binary. Topcoat's bundler
     // accepts binary targets, so load that bundle beside the examples directory.
     let executable = std::env::current_exe()?;
@@ -73,13 +55,13 @@ async fn main() -> anyhow::Result<()> {
             .join("../assets"),
     )?;
     let router = app::router(
-        &config,
+        None,
         transcription.clone(),
         ocr.clone(),
         diacritization.clone(),
         assets,
     )?;
-    let listener = tokio::net::TcpListener::bind((config.host.as_str(), config.port)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     topcoat::serve_until(
         listener,
         RouterService::new(router).shutdown_timeout(Duration::from_secs(1)),

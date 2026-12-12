@@ -100,9 +100,12 @@ The app verifies these local files and initializes the models at startup. If a c
 For local Linux development, install `curl`, `tar`, `unzip`, and the standard coreutils tools, then provision once outside the request path. Choose `arm64` instead of `amd64` on ARM64 hosts:
 
 ```sh
+sh deploy/pdfium.sh amd64 "$PWD/target/pdfium"
 sh deploy/onnxruntime.sh amd64 "$PWD/target/onnxruntime"
 sh deploy/tashkeel-models.sh "$PWD/target/tashkeel-models"
 sh deploy/waraqa-models.sh "$PWD/target/waraqa-models"
+export TAHWEEL_PDFIUM="$PWD/target/pdfium/lib/libpdfium.so"
+export TAHWEEL_TEST_PDFIUM="$TAHWEEL_PDFIUM"
 export ORT_DYLIB_PATH="$PWD/target/onnxruntime/libonnxruntime.so"
 export TASHKEEL_MODEL_CACHE="$PWD/target/tashkeel-models"
 export WARAQA_MODEL_CACHE="$PWD/target/waraqa-models"

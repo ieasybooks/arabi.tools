@@ -310,7 +310,7 @@ async fn validates_size_boundary_and_page_cap_and_removes_rejected_uploads() -> 
         assert!(matches!(
             ocr.validate(upload("book.pdf", &drive::pdf(1001)), Engine::Drive)
                 .await,
-            Err(DocumentProblem::TooManyPages)
+            Err(DocumentProblem::TooManyPages(1000))
         ));
         assert!(
             ocr.validate(upload("book.pdf", &drive::pdf(25)), Engine::Waraqa)
@@ -320,7 +320,7 @@ async fn validates_size_boundary_and_page_cap_and_removes_rejected_uploads() -> 
         assert!(matches!(
             ocr.validate(upload("book.pdf", &drive::pdf(26)), Engine::Waraqa)
                 .await,
-            Err(DocumentProblem::TooManyPages)
+            Err(DocumentProblem::TooManyPages(25))
         ));
     }
     Ok(())
@@ -637,83 +637,23 @@ async fn workspace_observer_uses_the_ocr_queue_and_releases_its_completed_docume
     app.stop().await
 }
 
-#[tokio::test]
-async fn partial_ocr_availability_disables_missing_model_and_rejects_bad_choices()
--> anyhow::Result<()> {
-    let drive = drive::Drive::start(Duration::ZERO).await;
-    let ocr = ocr(&drive).await?;
-    assert!(ocr.engine_available(Engine::Drive));
-    assert!(!ocr.engine_available(Engine::Waraqa));
-    assert_eq!(ocr.default_engine(), Some(Engine::Drive));
-    let app = support::TestApp::start_with_ocr(support::Setup::default(), ocr).await?;
-    for (lang, waraqa_label) in [("ar", "ورقة"), ("en", "Waraqa")] {
-        let html = app
-            .client
-            .get(app.url("/ocr"))
-            .header("Cookie", format!("lang={lang}"))
-            .send()
-            .await?
-            .text()
-            .await?;
-        assert!(html.contains("Google Drive"), "{html}");
-        assert!(html.contains(waraqa_label), "{html}");
-        assert!(html.contains("model-unavailable"), "{html}");
-    }
-    for (model, expected) in [
-        ("unknown", StatusCode::UNPROCESSABLE_ENTITY),
-        ("waraqa", StatusCode::SERVICE_UNAVAILABLE),
-    ] {
-        let reserve: Value = app
-            .client
-            .post(app.url("/ocr/jobs"))
-            .send()
-            .await?
-            .json()
-            .await?;
-        let form = multipart::Form::new().text("model", model).part(
-            "file",
-            multipart::Part::bytes(drive::png()).file_name("p.png"),
-        );
-        let response = app
-            .client
-            .post(app.url(reserve["upload"].as_str().unwrap()))
-            .multipart(form)
-            .send()
-            .await?;
-        assert_eq!(response.status(), expected);
-        assert!(response.json::<Value>().await?["error"].is_string());
-    }
-    let reserve: Value = app
-        .client
-        .post(app.url("/ocr/jobs"))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let form = multipart::Form::new().text("model", "drive").part(
-        "file",
-        multipart::Part::bytes(drive::png()).file_name("p.png"),
-    );
-    let reply: Value = app
-        .client
-        .post(app.url(reserve["upload"].as_str().unwrap()))
-        .multipart(form)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
-    assert!(matches!(finished(&app.ocr, &id).await, Status::Done(_)));
-    drive.assert_clean();
-    app.stop().await
+fn radio_tag<'a>(html: &'a str, value: &str) -> &'a str {
+    let needle = format!("value=\"{value}\"");
+    let pos = html.find(&needle).expect("radio value present");
+    let start = html[..pos].rfind("<input").expect("opening input tag");
+    let end = html[pos..].find('>').expect("closing tag") + pos + 1;
+    &html[start..end]
 }
 
-async fn upload_ocr_with_model(
+fn strip_arabic_diacritics(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !matches!(c, '\u{064B}'..='\u{065F}' | '\u{0670}'))
+        .collect()
+}
+
+async fn post_ocr_multipart(
     app: &support::TestApp,
-    model: &str,
-    name: &str,
-    bytes: Vec<u8>,
+    form: multipart::Form,
     lang: Option<&str>,
 ) -> anyhow::Result<reqwest::Response> {
     let reserve: Value = app
@@ -723,10 +663,6 @@ async fn upload_ocr_with_model(
         .await?
         .json()
         .await?;
-    let form = multipart::Form::new().text("model", model.to_owned()).part(
-        "file",
-        multipart::Part::bytes(bytes).file_name(name.to_owned()),
-    );
     let mut request = app
         .client
         .post(app.url(reserve["upload"].as_str().unwrap()))
@@ -737,23 +673,184 @@ async fn upload_ocr_with_model(
     Ok(request.send().await?)
 }
 
+async fn upload_ocr_with_model(
+    app: &support::TestApp,
+    model: &str,
+    name: &str,
+    bytes: Vec<u8>,
+    lang: Option<&str>,
+) -> anyhow::Result<reqwest::Response> {
+    let form = multipart::Form::new().text("model", model.to_owned()).part(
+        "file",
+        multipart::Part::bytes(bytes).file_name(name.to_owned()),
+    );
+    post_ocr_multipart(app, form, lang).await
+}
+
+async fn assert_diacritization_runs(app: &support::TestApp) -> anyhow::Result<()> {
+    let reserve: Value = app
+        .client
+        .post(app.url("/diacritize/jobs"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let reply: Value = app
+        .client
+        .post(app.url(reserve["text"].as_str().unwrap()))
+        .form(&[("model", "shakkelha"), ("text", "اللغة العربية جميلة")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
+    let mut watch = app.diacritization.queue.watch(&id).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !watch.status().is_finished() {
+            assert!(watch.changed().await);
+        }
+    })
+    .await?;
+    assert!(matches!(watch.status(), Status::Done(_)));
+    Ok(())
+}
+
+async fn assert_partial_ocr_page(app: &support::TestApp) -> anyhow::Result<()> {
+    for (lang, waraqa_label, partial_notice, wrong_selected) in [
+        (
+            "ar",
+            "ورقة",
+            "أحد النماذج غير متاح مؤقتًا",
+            "النموذج المختار غير متاح",
+        ),
+        (
+            "en",
+            "Waraqa",
+            "One model is temporarily unavailable",
+            "The selected model is temporarily unavailable",
+        ),
+    ] {
+        let html = app
+            .client
+            .get(app.url("/ocr"))
+            .header("Cookie", format!("lang={lang}"))
+            .send()
+            .await?
+            .text()
+            .await?;
+        assert!(
+            html.contains("Google Drive") && html.contains(waraqa_label),
+            "{html}"
+        );
+        let notice_start = html.find("class=\"hint model-unavailable\"").unwrap();
+        let notice = &html[notice_start..html[notice_start..].find("</p>").unwrap() + notice_start];
+        assert!(
+            notice.contains(partial_notice) && !notice.contains(wrong_selected),
+            "{notice}"
+        );
+        let drive_radio = radio_tag(&html, "drive");
+        assert!(
+            drive_radio.contains("checked") && !drive_radio.contains("disabled"),
+            "{drive_radio}"
+        );
+        let waraqa_radio = radio_tag(&html, "waraqa");
+        assert!(
+            waraqa_radio.contains("disabled") && !waraqa_radio.contains("checked"),
+            "{waraqa_radio}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
-#[ignore = "requires verified Waraqa & Tashkeel model caches and native ONNX Runtime"]
+async fn partial_ocr_availability_disables_missing_model_and_rejects_bad_choices()
+-> anyhow::Result<()> {
+    let drive = drive::Drive::start(Duration::ZERO).await;
+    let ocr = ocr(&drive).await?;
+    assert!(ocr.engine_available(Engine::Drive) && !ocr.engine_available(Engine::Waraqa));
+    assert_eq!(ocr.default_engine(), Some(Engine::Drive));
+    let app = support::TestApp::start_with_ocr(support::Setup::default(), ocr).await?;
+    assert_partial_ocr_page(&app).await?;
+    for (model, expected, snippet) in [
+        (
+            "unknown",
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Choose an OCR model",
+        ),
+        (
+            "waraqa",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily unavailable",
+        ),
+    ] {
+        let response =
+            upload_ocr_with_model(&app, model, "p.png", drive::png(), Some("en")).await?;
+        assert_eq!(response.status(), expected);
+        assert!(
+            response.json::<Value>().await?["error"]
+                .as_str()
+                .unwrap()
+                .contains(snippet)
+        );
+    }
+    let bad_model_forms = [
+        multipart::Form::new()
+            .text("model", "drive")
+            .text("model", "drive")
+            .part(
+                "file",
+                multipart::Part::bytes(drive::png()).file_name("p.png"),
+            ),
+        multipart::Form::new()
+            .part("model", multipart::Part::bytes(vec![0xff, 0xfe]))
+            .part(
+                "file",
+                multipart::Part::bytes(drive::png()).file_name("p.png"),
+            ),
+    ];
+    for form in bad_model_forms {
+        let response = post_ocr_multipart(&app, form, Some("en")).await?;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            response.json::<Value>().await?["error"]
+                .as_str()
+                .unwrap()
+                .contains("Choose an OCR model")
+        );
+    }
+    let reply: Value = upload_ocr_with_model(&app, "drive", "p.png", drive::png(), None)
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
+    assert!(matches!(finished(&app.ocr, &id).await, Status::Done(_)));
+    drive.assert_clean();
+    app.stop().await
+}
+
+#[tokio::test]
+#[ignore = "requires verified Waraqa & Tashkeel model caches, PDFium, and native ONNX Runtime"]
 async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25_page_cap()
 -> anyhow::Result<()> {
     let waraqa_cache = PathBuf::from(
         std::env::var_os("WARAQA_MODEL_CACHE")
             .context("set WARAQA_MODEL_CACHE for ignored tests")?,
     );
+    let tashkeel_cache = PathBuf::from(
+        std::env::var_os("TASHKEEL_MODEL_CACHE")
+            .context("set TASHKEEL_MODEL_CACHE for ignored tests")?,
+    );
+    let pdfium_lib = pdfium().context("set TAHWEEL_TEST_PDFIUM for ignored tests")?;
     let runtime = std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from);
     let shared_slots = slots();
     let diacritization = Diacritization::unavailable(&shared_slots);
-    if let Some(tashkeel_cache) = std::env::var_os("TASHKEEL_MODEL_CACHE") {
-        diacritization
-            .initialize(std::path::Path::new(&tashkeel_cache), runtime.clone())
-            .await?;
-    }
-    let ocr = Ocr::unavailable(&shared_slots).with_pdfium_library(pdfium());
+    diacritization
+        .initialize(&tashkeel_cache, runtime.clone())
+        .await?;
+    let ocr = Ocr::unavailable(&shared_slots).with_pdfium_library(Some(pdfium_lib));
     ocr.initialize_waraqa(&waraqa_cache, runtime).await?;
     assert!(ocr.is_available() && !ocr.engine_available(Engine::Drive));
     assert_eq!(ocr.default_engine(), Some(Engine::Waraqa));
@@ -762,21 +859,37 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
         support::TestApp::start_with_tools(support::Setup::default(), ocr, diacritization).await?;
     let page_ar = app.client.get(app.url("/ocr")).send().await?.text().await?;
     assert!(page_ar.contains("id=\"upload-form\"") && page_ar.contains("25 صفحة"));
+    let waraqa_radio = radio_tag(&page_ar, "waraqa");
+    assert!(waraqa_radio.contains("checked") && !waraqa_radio.contains("disabled"));
 
-    let reply: Value = upload_ocr_with_model(&app, "waraqa", "scan.png", drive::png(), None)
+    let arabic_png = include_bytes!("fixtures/arabic_ocr.png").to_vec();
+    let reply: Value = upload_ocr_with_model(&app, "waraqa", "arabic_ocr.png", arabic_png, None)
         .await?
         .error_for_status()?
         .json()
         .await?;
     let job = reply["next"].as_str().unwrap();
     let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
+    assert_eq!(app.ocr.job_engine(&id), Some(Engine::Waraqa));
     let Status::Done(document) = finished(&app.ocr, &id).await else {
         anyhow::bail!("Waraqa PNG job did not finish");
     };
     assert_eq!(document.engine, Engine::Waraqa);
     assert_eq!(document.pages.len(), 1);
+    let recognized = &document.pages[0];
+    let plain = strip_arabic_diacritics(recognized);
+    assert!(plain.contains("بسم الله الرحمن الرحيم"), "{recognized}");
+    assert!(plain.contains("اللغة العربية"), "{recognized}");
+    assert!(
+        recognized
+            .chars()
+            .any(|c| matches!(c, '\u{064B}'..='\u{065F}' | '\u{0670}')),
+        "expected diacritics in {recognized}"
+    );
+
     let job_html = app.client.get(app.url(job)).send().await?.text().await?;
-    assert!(job_html.contains("data-model-value=\"waraqa\"") && job_html.contains("بنموذج ورقة"));
+    assert!(job_html.contains("data-model=\"ورقة\"") && job_html.contains("بنموذج ورقة"));
+    assert!(!job_html.contains("Google Drive"));
     let parsed: Value = app
         .client
         .get(app.url(&format!("{job}/document.json")))
@@ -786,57 +899,29 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
         .json()
         .await?;
     assert_eq!(parsed.as_array().unwrap().len(), 1);
+    assert!(
+        strip_arabic_diacritics(parsed[0]["content"].as_str().unwrap()).contains("اللغة العربية")
+    );
 
-    if pdfium().is_some() {
-        let rejected =
-            upload_ocr_with_model(&app, "waraqa", "too-long.pdf", drive::pdf(26), Some("en"))
-                .await?;
-        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let err = rejected.json::<Value>().await?;
-        assert!(err["error"].as_str().unwrap().contains("25-page"), "{err}");
+    let rejected =
+        upload_ocr_with_model(&app, "waraqa", "too-long.pdf", drive::pdf(26), Some("en")).await?;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let err = rejected.json::<Value>().await?;
+    assert!(err["error"].as_str().unwrap().contains("25-page"), "{err}");
 
-        let reply: Value =
-            upload_ocr_with_model(&app, "waraqa", "three-pages.pdf", drive::pdf(3), None)
-                .await?
-                .error_for_status()?
-                .json()
-                .await?;
-        let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
-        let Status::Done(pdf_doc) = finished(&app.ocr, &id).await else {
-            anyhow::bail!("Waraqa 3-page PDF job did not finish");
-        };
-        assert_eq!(pdf_doc.engine, Engine::Waraqa);
-        assert_eq!(pdf_doc.pages.len(), 3);
-    }
-
-    if app.diacritization.is_available() {
-        let reserve: Value = app
-            .client
-            .post(app.url("/diacritize/jobs"))
-            .send()
+    let reply: Value =
+        upload_ocr_with_model(&app, "waraqa", "three-pages.pdf", drive::pdf(3), None)
             .await?
             .error_for_status()?
             .json()
             .await?;
-        let reply: Value = app
-            .client
-            .post(app.url(reserve["text"].as_str().unwrap()))
-            .form(&[("model", "shakkelha"), ("text", "اللغة العربية جميلة")])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
-        let mut watch = app.diacritization.queue.watch(&id).unwrap();
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while !watch.status().is_finished() {
-                assert!(watch.changed().await);
-            }
-        })
-        .await?;
-        assert!(matches!(watch.status(), Status::Done(_)));
-    }
+    let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
+    let Status::Done(pdf_doc) = finished(&app.ocr, &id).await else {
+        anyhow::bail!("Waraqa 3-page PDF job did not finish");
+    };
+    assert_eq!(pdf_doc.engine, Engine::Waraqa);
+    assert_eq!(pdf_doc.pages.len(), 3);
 
+    assert_diacritization_runs(&app).await?;
     app.stop().await
 }

@@ -4,6 +4,7 @@
 pub mod diacritization;
 pub mod ocr;
 pub(crate) mod onnx;
+pub(crate) mod pool;
 pub mod transcription;
 
 use crate::queue::Limits;
