@@ -445,8 +445,10 @@ svg {
   box-shadow: var(--shadow);
 }
 
-/* The page's one privacy line: close under the input card until there is a result, then at the
-   foot of the result (or of a job page's card) instead. */
+/* The page's one privacy line: close under the input card until there is a result from the same
+   engine, then at the foot of the result (or of a job page's card) instead. If the visitor selects
+   another engine whose disclosure differs from the displayed result, the input note reappears while
+   the result keeps its own provenance. */
 .privacy-note {
   display: flex;
   align-items: flex-start;
@@ -467,7 +469,7 @@ svg {
   padding-inline: 0;
 }
 
-[data-workspace]:has(> .workspace-review .result) > .privacy-note {
+[data-workspace]:not([data-privacy-differs]):has(> .workspace-review .result) > .privacy-note {
   display: none;
 }
 

@@ -26,11 +26,17 @@
     // cannot inherit the identity of its still-active upload.
     app.store(attemptKey, null);
     const selectedModel = () => models.find(radio => radio.checked && !unavailable.has(radio));
+    const syncPrivacyVisibility = () => {
+      const selectedPrivacy = selectedModel()?.dataset.privacy;
+      const resultPrivacy = root.querySelector(':scope > .workspace-review .result .privacy-note > span')?.textContent;
+      root.toggleAttribute('data-privacy-differs', Boolean(selectedPrivacy && resultPrivacy && selectedPrivacy !== resultPrivacy));
+    };
     const syncModel = () => {
       const selected = selectedModel();
       if (!selected) return;
       if (hint && selected.dataset.limits) hint.textContent = selected.dataset.limits;
       if (privacy && selected.dataset.privacy) privacy.textContent = selected.dataset.privacy;
+      syncPrivacyVisibility();
     };
     if (models.length) {
       const storedModel = app.stored(modelKey);
@@ -112,6 +118,7 @@
         resultIsCurrent = true; // The input stays locked while a job runs, so it is the file sent.
         foldInView();
       }
+      syncPrivacyVisibility();
       if (['completed', 'failed', 'missing'].includes(phase)) {
         uncertainUpload = false;
         clearTimeout(recoveryTimer);

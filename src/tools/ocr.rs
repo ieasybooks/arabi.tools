@@ -1,12 +1,13 @@
 //! PDF and image OCR through Google Drive (Tahweel) and local Waraqa v1 CPU models.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, bail, ensure};
-use image::{DynamicImage, GrayImage, Luma};
+use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageFormat, ImageReader, Limits, Luma};
 use pdfium_render::prelude::{PdfDocument, PdfRenderConfig, Pdfium, PdfiumError};
 use tahweel::{DocumentStatus, Event, Format, Input, OutputWriter, Tahweel};
 use tahweel_drive::{DriveAuth, DriveConfig, DriveRecognizer, ServiceAccountKey};
@@ -27,8 +28,12 @@ const MAX_WARAQA_PAGES: usize = 25;
 const MAX_WARAQA_ENGINES: usize = 1;
 /// PDF rasterization DPI matching Waraqa's training and reference pipeline.
 const WARAQA_PDF_DPI: f64 = 200.0;
-/// Maximum rendered page side in pixels for Waraqa PDF pages.
-const WARAQA_PDF_MAX_SIDE: f64 = 2_200.0;
+/// Maximum rendered PDF page or decoded image side in pixels passed to Waraqa.
+const WARAQA_MAX_SIDE: u32 = 2_200;
+/// Explicit upload image dimension and pixel bounds enforced before decoding pixels.
+const MAX_IMAGE_SIDE: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+const MAX_IMAGE_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
 type WaraqaPool = EnginePool<(), Waraqa>;
 
@@ -77,7 +82,6 @@ pub struct Ocr {
     recognizer: Arc<OnceLock<DriveRecognizer>>,
     waraqa: Arc<OnceLock<Arc<WaraqaPool>>>,
     waraqa_init: Arc<Semaphore>,
-    job_engines: Arc<Mutex<HashMap<JobId, Engine>>>,
     pdfium_library: Option<PathBuf>,
     /// Preflight runs before queueing; keep many simultaneous uploads from decoding at once.
     validation: Arc<Semaphore>,
@@ -141,11 +145,12 @@ impl Ocr {
     /// shared `slots`.
     pub fn unavailable(slots: &Slots) -> Self {
         Self {
-            queue: Queue::new(super::limits(), slots).with_tool("ocr"),
+            queue: Queue::new(super::limits(), slots)
+                .with_tool("ocr")
+                .with_engine_limit(Engine::Waraqa.as_str(), MAX_WARAQA_ENGINES),
             recognizer: Arc::default(),
             waraqa: Arc::default(),
             waraqa_init: Arc::new(Semaphore::new(1)),
-            job_engines: Arc::default(),
             pdfium_library: None,
             validation: Arc::new(Semaphore::new(1)),
         }
@@ -239,11 +244,7 @@ impl Ocr {
 
     /// The engine chosen for `id`, once its upload has been accepted.
     pub fn job_engine(&self, id: &JobId) -> Option<Engine> {
-        self.job_engines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .copied()
+        self.queue.job_engine(id)?.parse().ok()
     }
 
     /// Checks the actual document against `engine`'s limits before it joins the queue. The
@@ -278,26 +279,10 @@ impl Ocr {
         name: String,
         engine: Engine,
     ) -> Result<(), Rejection> {
-        let id = reservation.id().clone();
-        {
-            let mut engines = self
-                .job_engines
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            engines.retain(|job_id, _| self.queue.contains(job_id));
-            engines.insert(id.clone(), engine);
-        }
-        let result = match engine {
+        match engine {
             Engine::Drive => self.submit_drive(reservation, upload, name),
             Engine::Waraqa => self.submit_waraqa(reservation, upload, name),
-        };
-        if result.is_err() {
-            self.job_engines
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
         }
-        result
     }
 
     fn submit_drive(
@@ -460,12 +445,15 @@ fn recognize_waraqa(
         Ok(pages)
     } else {
         progress.pages(0, 1);
-        let image = image::ImageReader::open(path)
-            .context("opening image")?
-            .with_guessed_format()
-            .context("detecting image format")?
-            .decode()
-            .context("decoding image")?;
+        let expected = if extension == "png" {
+            ImageFormat::Png
+        } else {
+            ImageFormat::Jpeg
+        };
+        let image = decode_bounded_image(path, Some(expected))
+            .map_err(|_| anyhow::anyhow!("decoding bounded image"))?;
+        check_cancelled(cancellation)?;
+        let image = bound_waraqa_image(image);
         check_cancelled(cancellation)?;
         let recognized = engine.recognize_page(&image).context("recognizing image")?;
         progress.pages(1, 1);
@@ -500,9 +488,10 @@ fn render_pdf_page(document: &PdfDocument<'_>, index: usize) -> anyhow::Result<D
         width_pt.is_finite() && height_pt.is_finite() && width_pt > 0.0 && height_pt > 0.0,
         "PDF page has invalid dimensions"
     );
-    let scale = (WARAQA_PDF_DPI / 72.0).min(WARAQA_PDF_MAX_SIDE / width_pt.max(height_pt));
-    let width = (width_pt * scale).round().clamp(1.0, WARAQA_PDF_MAX_SIDE);
-    let height = (height_pt * scale).round().clamp(1.0, WARAQA_PDF_MAX_SIDE);
+    let max_side = f64::from(WARAQA_MAX_SIDE);
+    let scale = (WARAQA_PDF_DPI / 72.0).min(max_side / width_pt.max(height_pt));
+    let width = (width_pt * scale).round().clamp(1.0, max_side);
+    let height = (height_pt * scale).round().clamp(1.0, max_side);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "clamped to [1.0, 2200.0] before conversion"
@@ -515,6 +504,48 @@ fn render_pdf_page(document: &PdfDocument<'_>, index: usize) -> anyhow::Result<D
     let image = bitmap.as_image().context("converting rendered PDF page")?;
     drop(bitmap);
     Ok(image)
+}
+
+fn decode_bounded_image(
+    path: &Path,
+    expected: Option<ImageFormat>,
+) -> Result<DynamicImage, DocumentProblem> {
+    let mut reader = ImageReader::open(path)
+        .and_then(ImageReader::with_guessed_format)
+        .map_err(|_| DocumentProblem::Unreadable)?;
+    if let Some(expected) = expected
+        && reader.format() != Some(expected)
+    {
+        return Err(DocumentProblem::WrongType);
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_IMAGE_DECODE_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|_| DocumentProblem::Unreadable)?;
+    let (width, height) = decoder.dimensions();
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_SIDE
+        || height > MAX_IMAGE_SIDE
+        || u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS
+    {
+        return Err(DocumentProblem::Unreadable);
+    }
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| DocumentProblem::Unreadable)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
+fn bound_waraqa_image(image: DynamicImage) -> DynamicImage {
+    if image.width().max(image.height()) <= WARAQA_MAX_SIDE {
+        return image;
+    }
+    image.resize(WARAQA_MAX_SIDE, WARAQA_MAX_SIDE, FilterType::Triangle)
 }
 
 fn check_cancelled(cancellation: &CancellationToken) -> anyhow::Result<()> {
@@ -551,18 +582,12 @@ fn check_document(
         let pdfium = load_pdfium(library).map_err(|_| DocumentProblem::Unreadable)?;
         open_pdf_checked(&pdfium, path, max_pages)?;
     } else {
-        let reader = image::ImageReader::open(path)
-            .and_then(image::ImageReader::with_guessed_format)
-            .map_err(|_| DocumentProblem::Unreadable)?;
         let expected = if extension == "png" {
-            image::ImageFormat::Png
+            ImageFormat::Png
         } else {
-            image::ImageFormat::Jpeg
+            ImageFormat::Jpeg
         };
-        if reader.format() != Some(expected) {
-            return Err(DocumentProblem::WrongType);
-        }
-        reader.decode().map_err(|_| DocumentProblem::Unreadable)?;
+        let _image = decode_bounded_image(path, Some(expected))?;
     }
     Ok(())
 }
@@ -616,4 +641,103 @@ fn render(name: String, engine: Engine, pages: Vec<String>) -> anyhow::Result<Do
         json: writer.render(Format::Json, &pages)?,
         pages,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn png_header_only(width: u32, height: u32) -> Vec<u8> {
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale
+        let mut out = Vec::new();
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        out.extend_from_slice(&13_u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn decode_bounded_image_rejects_oversized_sides_and_pixel_counts_before_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let wide = dir.path().join("wide.png");
+        std::fs::write(&wide, png_header_only(MAX_IMAGE_SIDE + 1, 16)).unwrap();
+        assert_eq!(
+            decode_bounded_image(&wide, Some(ImageFormat::Png)).unwrap_err(),
+            DocumentProblem::Unreadable
+        );
+
+        let too_many_pixels = dir.path().join("bomb.png");
+        std::fs::write(&too_many_pixels, png_header_only(7_000, 7_000)).unwrap();
+        assert_eq!(
+            decode_bounded_image(&too_many_pixels, Some(ImageFormat::Png)).unwrap_err(),
+            DocumentProblem::Unreadable
+        );
+    }
+
+    #[test]
+    fn bound_waraqa_image_scales_large_uploads_to_max_side_preserving_aspect() {
+        let large = DynamicImage::ImageLuma8(GrayImage::from_pixel(4_400, 2_200, Luma([255])));
+        let bounded = bound_waraqa_image(large);
+        assert_eq!(
+            (bounded.width(), bounded.height()),
+            (WARAQA_MAX_SIDE, 1_100)
+        );
+
+        let small = DynamicImage::ImageLuma8(GrayImage::from_pixel(800, 600, Luma([255])));
+        let unchanged = bound_waraqa_image(small);
+        assert_eq!((unchanged.width(), unchanged.height()), (800, 600));
+
+        let extreme = DynamicImage::ImageLuma8(GrayImage::from_pixel(16_000, 20, Luma([255])));
+        let bounded_extreme = bound_waraqa_image(extreme);
+        assert_eq!(bounded_extreme.width(), WARAQA_MAX_SIDE);
+        assert!(bounded_extreme.height() >= 1 && bounded_extreme.height() <= 10);
+    }
+
+    #[test]
+    fn decode_bounded_image_applies_jpeg_exif_orientation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rotated.jpg");
+        let mut raw_jpeg = std::io::Cursor::new(Vec::new());
+        GrayImage::from_pixel(40, 20, Luma([200]))
+            .write_to(&mut raw_jpeg, ImageFormat::Jpeg)
+            .unwrap();
+        let bytes = raw_jpeg.into_inner();
+        assert_eq!(&bytes[..2], b"\xff\xd8");
+        // APP1 EXIF header with TIFF Orientation = 6 (Rotate 90° CW): 40x20 -> 20x40.
+        let exif: &[u8] = &[
+            0xff, 0xe1, 0x00, 0x22, // APP1, length 34
+            b'E', b'x', b'i', b'f', 0x00, 0x00, // Exif\0\0
+            b'M', b'M', 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, // Big-endian TIFF, IFD0 @ 8
+            0x00, 0x01, // 1 entry
+            0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x06, 0x00,
+            0x00, // Orientation=6
+            0x00, 0x00, 0x00, 0x00, // next IFD = 0
+        ];
+        let mut oriented = Vec::with_capacity(bytes.len() + exif.len());
+        oriented.extend_from_slice(&bytes[..2]);
+        oriented.extend_from_slice(exif);
+        oriented.extend_from_slice(&bytes[2..]);
+        std::fs::write(&path, oriented).unwrap();
+
+        let decoded = decode_bounded_image(&path, Some(ImageFormat::Jpeg)).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (20, 40));
+    }
 }

@@ -283,6 +283,9 @@ impl<R> Clone for Queue<R> {
 struct State<R> {
     tool: &'static str,
     limits: Limits,
+    /// Optional per-engine concurrency ceilings so slower local engines cannot starve others.
+    engine_limits: HashMap<&'static str, usize>,
+    running_by_engine: HashMap<String, usize>,
     jobs: HashMap<JobId, Job<R>>,
     /// Waiting jobs with their turns, next to run first. Jobs start in exactly this order.
     waiting: VecDeque<(u64, JobId)>,
@@ -322,6 +325,8 @@ impl<R: Send + Sync + 'static> Queue<R> {
         let state = Arc::new(Mutex::new(State {
             tool: "unknown",
             limits,
+            engine_limits: HashMap::new(),
+            running_by_engine: HashMap::new(),
             jobs: HashMap::new(),
             waiting: VecDeque::new(),
             running: watch::Sender::new(0),
@@ -339,6 +344,13 @@ impl<R: Send + Sync + 'static> Queue<R> {
     #[must_use]
     pub fn with_tool(self, tool: &'static str) -> Self {
         self.lock().tool = tool;
+        self
+    }
+
+    /// Caps how many jobs labeled with `engine` may hold running slots at once.
+    #[must_use]
+    pub fn with_engine_limit(self, engine: &'static str, running: usize) -> Self {
+        self.lock().engine_limits.insert(engine, running);
         self
     }
 
@@ -438,6 +450,11 @@ impl<R: Send + Sync + 'static> Queue<R> {
     /// Whether a job still exists, without watching or refreshing it.
     pub fn contains(&self, id: &JobId) -> bool {
         self.lock().jobs.contains_key(id)
+    }
+
+    /// The engine, model, or language label recorded when job `id` was submitted.
+    pub fn job_engine(&self, id: &JobId) -> Option<String> {
+        self.lock().jobs.get(id)?.engine.clone()
     }
 
     /// Whether a job still exists and has not ended, without watching or refreshing it.
@@ -679,24 +696,40 @@ impl<R> State<R> {
         Ok(())
     }
 
-    /// The turn of the job at the front of the line, if this queue may start it now.
+    fn can_start_engine(&self, id: &JobId) -> bool {
+        let Some(engine) = self.jobs.get(id).and_then(|job| job.engine.as_deref()) else {
+            return true;
+        };
+        let Some(&limit) = self.engine_limits.get(engine) else {
+            return true;
+        };
+        self.running_by_engine.get(engine).copied().unwrap_or(0) < limit
+    }
+
+    /// The turn of the next waiting job this queue may start now.
     fn next_turn(&self) -> Option<u64> {
         if self.closed || *self.running.borrow() >= self.limits.running {
             return None;
         }
-        self.waiting.front().map(|(turn, _)| *turn)
+        self.waiting
+            .iter()
+            .find(|(_, id)| self.can_start_engine(id))
+            .map(|(turn, _)| *turn)
     }
 
-    /// Starts the job with `turn`, if it is still at the front of the line and this queue may
-    /// start it now. Only [`Scheduler::fill`] calls this, so the shared limit holds.
+    /// Starts the job with `turn`, if it is still the next eligible waiting job and this queue
+    /// may start it now. Only [`Scheduler::fill`] calls this, so the shared limit holds.
     fn start(&mut self, turn: u64) {
         if self.next_turn() != Some(turn) {
             return;
         }
-        let Some((_, id)) = self.waiting.pop_front() else {
+        let Some(position) = self.waiting.iter().position(|(t, _)| *t == turn) else {
             return;
         };
-        if let Some(job) = self.jobs.get_mut(&id) {
+        let Some((_, id)) = self.waiting.remove(position) else {
+            return;
+        };
+        let started_engine = if let Some(job) = self.jobs.get_mut(&id) {
             let waited = job.status_since.elapsed();
             let engine = job.engine.as_deref().unwrap_or("-");
             job.status.send_replace(Status::Running {
@@ -715,6 +748,12 @@ impl<R> State<R> {
                 waiting = self.waiting.len(),
                 "started"
             );
+            job.engine.clone()
+        } else {
+            None
+        };
+        if let Some(engine) = started_engine {
+            *self.running_by_engine.entry(engine).or_insert(0) += 1;
         }
         self.number_waiting();
     }
@@ -726,6 +765,7 @@ impl<R> State<R> {
             return;
         };
         job.has_slot = false;
+        let released_engine = job.engine.clone();
         if matches!(*job.status.borrow(), Status::Running { .. }) {
             // The work stopped without an outcome: it panicked.
             let ran_secs = job.status_since.elapsed().as_secs();
@@ -739,6 +779,14 @@ impl<R> State<R> {
             );
             job.status.send_replace(Status::Failed);
             job.status_since = Instant::now();
+        }
+        if let Some(engine) = released_engine
+            && let Some(count) = self.running_by_engine.get_mut(&engine)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.running_by_engine.remove(&engine);
+            }
         }
         self.running.send_modify(|running| *running -= 1);
     }
@@ -1610,6 +1658,65 @@ mod tests {
         finish.send(Ok("done")).unwrap();
         settle().await;
         assert_eq!(status(&queue, &id), "Done(\"done\")");
+        assert_eq!(queue.job_engine(&id).as_deref(), Some("waraqa"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_limit_keeps_excess_jobs_waiting_without_starving_other_engines() {
+        let slots = Slots::new(4);
+        let queue = sharing::<&'static str>(&slots, 10, 3)
+            .with_tool("ocr")
+            .with_engine_limit("waraqa", 1);
+
+        let submit_with = |client_id: u8, engine: &str| {
+            let id = queue.reserve(client(client_id), None).unwrap();
+            let (finish, finished) = oneshot::channel::<Outcome>();
+            queue
+                .begin_upload(&id)
+                .unwrap()
+                .with_engine(engine)
+                .submit(|_progress| async move { finished.await.unwrap() })
+                .unwrap();
+            (id, finish)
+        };
+
+        let (waraqa_a, finish_waraqa_a) = submit_with(1, "waraqa");
+        let (waraqa_b, finish_waraqa_b) = submit_with(2, "waraqa");
+        let (waraqa_c, _finish_waraqa_c) = submit_with(3, "waraqa");
+        let (drive_a, finish_drive_a) = submit_with(4, "drive");
+        settle().await;
+
+        assert_eq!(
+            status(&queue, &waraqa_a),
+            "Running { percent: 0, pages: None }"
+        );
+        assert_eq!(status(&queue, &waraqa_b), "Waiting { position: 1 }");
+        assert_eq!(status(&queue, &waraqa_c), "Waiting { position: 2 }");
+        assert_eq!(
+            status(&queue, &drive_a),
+            "Running { percent: 0, pages: None }"
+        );
+
+        finish_waraqa_a.send(Ok("waraqa-a")).unwrap();
+        settle().await;
+        assert_eq!(status(&queue, &waraqa_a), "Done(\"waraqa-a\")");
+        assert_eq!(
+            status(&queue, &waraqa_b),
+            "Running { percent: 0, pages: None }"
+        );
+        assert_eq!(status(&queue, &waraqa_c), "Waiting { position: 1 }");
+        assert_eq!(
+            status(&queue, &drive_a),
+            "Running { percent: 0, pages: None }"
+        );
+
+        finish_drive_a.send(Ok("drive-a")).unwrap();
+        finish_waraqa_b.send(Ok("waraqa-b")).unwrap();
+        settle().await;
+        assert_eq!(
+            status(&queue, &waraqa_c),
+            "Running { percent: 0, pages: None }"
+        );
     }
 
     #[test]

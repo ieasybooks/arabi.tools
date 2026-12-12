@@ -863,11 +863,12 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
     assert!(waraqa_radio.contains("checked") && !waraqa_radio.contains("disabled"));
 
     let arabic_png = include_bytes!("fixtures/arabic_ocr.png").to_vec();
-    let reply: Value = upload_ocr_with_model(&app, "waraqa", "arabic_ocr.png", arabic_png, None)
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let reply: Value =
+        upload_ocr_with_model(&app, "waraqa", "arabic_ocr.png", arabic_png.clone(), None)
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
     let job = reply["next"].as_str().unwrap();
     let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
     assert_eq!(app.ocr.job_engine(&id), Some(Engine::Waraqa));
@@ -925,6 +926,88 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
     assert_eq!(pdf_doc.engine, Engine::Waraqa);
     assert_eq!(pdf_doc.pages.len(), 3);
 
+    assert_waraqa_image_bounds_and_exif(&app, &arabic_png).await?;
     assert_diacritization_runs(&app).await?;
     app.stop().await
+}
+
+async fn assert_waraqa_image_bounds_and_exif(
+    app: &support::TestApp,
+    arabic_png: &[u8],
+) -> anyhow::Result<()> {
+    // Upside-down JPEG with EXIF Orientation=3 (180°): Waraqa's auto_orient only handles 90°/270°,
+    // so accurate recognition proves EXIF orientation is applied before inference.
+    let fixture = image::load_from_memory(arabic_png)?;
+    let rotated = fixture.rotate180();
+    let mut raw_jpeg = Cursor::new(Vec::new());
+    rotated.write_to(&mut raw_jpeg, image::ImageFormat::Jpeg)?;
+    let jpeg_bytes = raw_jpeg.into_inner();
+    let exif_180: &[u8] = &[
+        0xff, 0xe1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0x00, 0x00, b'M', b'M', 0x00, 0x2a, 0x00,
+        0x00, 0x00, 0x08, 0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut oriented_jpeg = Vec::with_capacity(jpeg_bytes.len() + exif_180.len());
+    oriented_jpeg.extend_from_slice(&jpeg_bytes[..2]);
+    oriented_jpeg.extend_from_slice(exif_180);
+    oriented_jpeg.extend_from_slice(&jpeg_bytes[2..]);
+    let reply: Value = upload_ocr_with_model(app, "waraqa", "rotated.jpg", oriented_jpeg, None)
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
+    let Status::Done(rotated_doc) = finished(&app.ocr, &id).await else {
+        anyhow::bail!("Waraqa rotated JPEG job did not finish");
+    };
+    let rotated_plain = strip_arabic_diacritics(&rotated_doc.pages[0]);
+    assert!(
+        rotated_plain.contains("بسم الله الرحمن الرحيم") && rotated_plain.contains("اللغة العربية"),
+        "expected EXIF-oriented text, got: {}",
+        rotated_doc.pages[0]
+    );
+
+    // Oversized image dimensions (> 16,384 px side) are rejected at upload before pixel decoding.
+    let mut oversized_png = Vec::new();
+    let mut ihdr = Vec::with_capacity(17);
+    ihdr.extend_from_slice(b"IHDR");
+    ihdr.extend_from_slice(&16_385_u32.to_be_bytes());
+    ihdr.extend_from_slice(&16_u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+    let mut crc = 0xffff_ffff_u32;
+    for &b in &ihdr {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    oversized_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    oversized_png.extend_from_slice(&13_u32.to_be_bytes());
+    oversized_png.extend_from_slice(&ihdr);
+    oversized_png.extend_from_slice(&(!crc).to_be_bytes());
+    let oversized_reply =
+        upload_ocr_with_model(app, "waraqa", "huge.png", oversized_png, Some("en")).await?;
+    assert_eq!(oversized_reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Large standalone PNG (> 2,200 px side) is bounded before Waraqa inference and succeeds.
+    let large = fixture.resize(3_600, 3_600, image::imageops::FilterType::Triangle);
+    let mut large_png = Cursor::new(Vec::new());
+    large.write_to(&mut large_png, image::ImageFormat::Png)?;
+    let reply: Value =
+        upload_ocr_with_model(app, "waraqa", "large.png", large_png.into_inner(), None)
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+    let id: JobId = reply["job_id"].as_str().unwrap().parse()?;
+    let Status::Done(large_doc) = finished(&app.ocr, &id).await else {
+        anyhow::bail!("Waraqa large PNG job did not finish");
+    };
+    let large_plain = strip_arabic_diacritics(&large_doc.pages[0]);
+    assert!(
+        large_plain.contains("اللغة العربية"),
+        "expected bounded large PNG text, got: {}",
+        large_doc.pages[0]
+    );
+    Ok(())
 }

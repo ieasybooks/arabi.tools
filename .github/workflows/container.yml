@@ -70,7 +70,7 @@ jobs:
           }
           trap cleanup EXIT
           curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3999/apps > /dev/null
-          docker run --detach --name arlang-ci --network host \
+          docker run --detach --name arlang-ci --network host --memory=6g \
             --env WIT_TOKENS_AR=ci-placeholder --env WIT_API_URL=http://127.0.0.1:3999 arlang-tools:ci
           for ((attempt = 0; attempt < 90; attempt++)); do
             health=$(docker inspect --format '{{.State.Health.Status}}' arlang-ci)

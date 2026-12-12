@@ -17,8 +17,8 @@ function pdf(pages) {
 
 const text = "مرحبا بالعالم\nهذا نص من صفحة كتاب.";
 for (const locale of [
-  { code: "ar", dir: "rtl", name: "استخراج النص من الصور", waraqa: "ورقة", file: "ملف PDF أو صورة", submit: "ابدأ استخراج النص", done: "اكتمل استخراج النص.", downloads: ["تنزيل النص (TXT)", "تنزيل مستند Word (DOCX)", "تنزيل بيانات الصفحات (JSON)"], invalid: "الملف \u2068bad.gif\u2069 ليس بصيغة PDF أو JPG أو PNG.", unreadable: "لم نتمكن من قراءة الملف.", pageCap: "الملف يتجاوز الحد الأقصى البالغ 1000 صفحة.", waraqaCap: "الملف يتجاوز الحد الأقصى البالغ 25 صفحة.", waraqaHint: "25 صفحة", waraqaPrivacy: "بنموذج ورقة", unavailable: "أداة استخراج النص غير متاحة مؤقتًا." },
-  { code: "en", dir: "ltr", name: "Text recognition (OCR)", waraqa: "Waraqa", file: "PDF or image file", submit: "Extract text", done: "Text recognition complete.", downloads: ["Download text (.txt)", "Download Word document (.docx)", "Download pages (.json)"], invalid: "\u2068bad.gif\u2069 is not a PDF, JPG or PNG file.", unreadable: "We could not read this file.", pageCap: "The file exceeds the 1000-page limit.", waraqaCap: "The file exceeds the 25-page limit.", waraqaHint: "25 pages", waraqaPrivacy: "with Waraqa", unavailable: "Text recognition is temporarily unavailable." },
+  { code: "ar", dir: "rtl", name: "استخراج النص من الصور", waraqa: "ورقة", file: "ملف PDF أو صورة", submit: "ابدأ استخراج النص", done: "اكتمل استخراج النص.", downloads: ["تنزيل النص (TXT)", "تنزيل مستند Word (DOCX)", "تنزيل بيانات الصفحات (JSON)"], invalid: "الملف \u2068bad.gif\u2069 ليس بصيغة PDF أو JPG أو PNG.", unreadable: "لم نتمكن من قراءة الملف.", pageCap: "الملف يتجاوز الحد الأقصى البالغ 1000 صفحة.", waraqaCap: "الملف يتجاوز الحد الأقصى البالغ 25 صفحة.", waraqaHint: "25 صفحة", drivePrivacy: "نرسل الصفحات إلى Google Drive", waraqaPrivacy: "بنموذج ورقة", unavailable: "أداة استخراج النص غير متاحة مؤقتًا." },
+  { code: "en", dir: "ltr", name: "Text recognition (OCR)", waraqa: "Waraqa", file: "PDF or image file", submit: "Extract text", done: "Text recognition complete.", downloads: ["Download text (.txt)", "Download Word document (.docx)", "Download pages (.json)"], invalid: "\u2068bad.gif\u2069 is not a PDF, JPG or PNG file.", unreadable: "We could not read this file.", pageCap: "The file exceeds the 1000-page limit.", waraqaCap: "The file exceeds the 25-page limit.", waraqaHint: "25 pages", drivePrivacy: "Pages are sent to Google Drive", waraqaPrivacy: "with Waraqa", unavailable: "Text recognition is temporarily unavailable." },
 ]) {
   async function open(page, url = "/ocr") {
     await page.goto(url);
@@ -112,21 +112,52 @@ for (const locale of [
     await page.getByRole("button", { name: locale.submit, exact: true }).click();
     await expect(page.locator(".submission-status")).toHaveText(locale.done, { timeout: 60_000 });
     await expect(page.locator("#upload-form")).toHaveAttribute("data-collapsed", "");
+    const inputPrivacy = page.locator("[data-workspace='ocr'] > .privacy-note");
+    const resultPrivacy = page.locator("[data-result='ocr'] .privacy-note");
     await expect(page.locator("[data-result='ocr']")).toHaveAttribute("data-model", locale.waraqa);
-    await expect(page.locator("[data-result='ocr'] .privacy-note")).toContainText(locale.waraqaPrivacy);
+    await expect(inputPrivacy).toBeHidden();
+    await expect(resultPrivacy).toBeVisible();
+    await expect(resultPrivacy).toContainText(locale.waraqaPrivacy);
     const recognized = await page.locator("[data-ocr-page-text]").first().innerText();
     expect(recognized.replace(/[\u064b-\u065f\u0670]/g, "")).toContain("اللغة العربية");
     expect(/[\u064b-\u065f\u0670]/.test(recognized)).toBe(true);
 
-    // Switching models after completion unfolds the bar and labels the prior result while re-running.
+    // Switching models after completion unfolds the bar, surfaces the selected engine's privacy
+    // disclosure while preserving the prior result's provenance, and labels the prior result while re-running.
     const drive = page.getByRole("radio", { name: "Google Drive", exact: true });
     await drive.check();
     await expect(page.locator("#upload-form")).not.toHaveAttribute("data-collapsed");
     await expect(page.locator("#upload-form [type=submit]")).toHaveClass(/\bprimary\b/);
+    await expect(inputPrivacy).toBeVisible();
+    await expect(inputPrivacy).toContainText(locale.drivePrivacy);
+    await expect(resultPrivacy).toBeVisible();
+    await expect(resultPrivacy).toContainText(locale.waraqaPrivacy);
+
+    // Switching back to the displayed result's engine collapses back to one privacy line.
+    await waraqa.check();
+    await expect(inputPrivacy).toBeHidden();
+    await expect(resultPrivacy).toBeVisible();
+    await expect(resultPrivacy).toContainText(locale.waraqaPrivacy);
+
+    // Switch to Google Drive again and submit.
+    await drive.check();
+    await expect(inputPrivacy).toBeVisible();
+    await expect(inputPrivacy).toContainText(locale.drivePrivacy);
     await page.getByRole("button", { name: locale.submit, exact: true }).click();
     await expect(page.locator(".previous-result")).toContainText(locale.waraqa);
     await expect(page.locator(".submission-status")).toHaveText(locale.done, { timeout: 30_000 });
     await expect(page.locator("[data-result='ocr']")).toHaveAttribute("data-model", "Google Drive");
+    await expect(inputPrivacy).toBeHidden();
+    await expect(resultPrivacy).toBeVisible();
+    await expect(resultPrivacy).toContainText(locale.drivePrivacy);
+
+    // Switching from a Google Drive result back to Waraqa shows Waraqa's local disclosure while
+    // keeping Google Drive provenance on the displayed result.
+    await waraqa.check();
+    await expect(inputPrivacy).toBeVisible();
+    await expect(inputPrivacy).toContainText(locale.waraqaPrivacy);
+    await expect(resultPrivacy).toBeVisible();
+    await expect(resultPrivacy).toContainText(locale.drivePrivacy);
     expect(errors).toEqual([]);
   });
 
