@@ -19,6 +19,7 @@ on:
       - rust-toolchain.toml
       - .github/workflows/container.yml
       - .github/scripts/diacritization-smoke.py
+      - .github/scripts/waraqa-smoke.py
   workflow_dispatch:
 
 permissions:
@@ -112,5 +113,6 @@ jobs:
           print("Arabic and English pages, OCR viewer, worker and image decoders are bundled and available.")
           PY
           python3 .github/scripts/diacritization-smoke.py
+          python3 .github/scripts/waraqa-smoke.py
           docker stop --time 300 arlang-ci
           test "$(docker inspect --format '{{.State.ExitCode}}' arlang-ci)" = 0

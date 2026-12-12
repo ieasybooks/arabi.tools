@@ -33,6 +33,8 @@ pub struct Config {
     pub pdfium_library: Option<PathBuf>,
     /// Pre-provisioned diacritization model cache (`TASHKEEL_MODEL_CACHE`).
     pub tashkeel_model_cache: Option<PathBuf>,
+    /// Pre-provisioned Waraqa OCR model cache (`WARAQA_MODEL_CACHE`).
+    pub waraqa_model_cache: Option<PathBuf>,
     /// Optional explicit native runtime (`ORT_DYLIB_PATH`).
     pub onnxruntime_library: Option<PathBuf>,
 }
@@ -83,6 +85,9 @@ impl Config {
             }),
             pdfium_library: env::var_os("TAHWEEL_PDFIUM").map(PathBuf::from),
             tashkeel_model_cache: env::var_os("TASHKEEL_MODEL_CACHE")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+            waraqa_model_cache: env::var_os("WARAQA_MODEL_CACHE")
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from),
             onnxruntime_library: env::var_os("ORT_DYLIB_PATH")

@@ -532,6 +532,33 @@ svg {
   padding-inline-start: 1px;
 }
 
+/* OCR engine picker: calm native radios matching diacritization's picker; sits inline beside the
+   chosen file and run button so the selected-file bar stays one row on desktop. */
+.ocr-models-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding-inline: 0.25rem;
+}
+
+.upload:has(> .dropzone[data-selected="true"]) > .ocr-models-bar {
+  flex: 0 1 auto;
+  padding-inline: 0;
+}
+
+.ocr-models-bar > .model-unavailable {
+  flex-basis: 100%;
+  font-size: 0.875rem;
+}
+
+.ocr-models {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 /* The drop zone prompts for a file, then becomes one row for the chosen file, like an
    attachment. The real input covers it either way, so a click or a drop still chooses. */
 

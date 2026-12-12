@@ -69,7 +69,20 @@ async fn main() -> anyhow::Result<()> {
             if let Some(drive) = drive
                 && let Err(error) = ocr.initialize(drive).await
             {
-                tracing::warn!("OCR unavailable: {error:#}");
+                tracing::warn!("Drive OCR unavailable: {error:#}");
+            }
+        }
+    });
+
+    let waraqa_initialization = tokio::spawn({
+        let ocr = ocr.clone();
+        let cache = config.waraqa_model_cache.clone();
+        let runtime = config.onnxruntime_library.clone();
+        async move {
+            if let Some(cache) = cache
+                && let Err(error) = ocr.initialize_waraqa(&cache, runtime).await
+            {
+                tracing::warn!("Waraqa OCR unavailable: {error:#}");
             }
         }
     });
@@ -100,6 +113,9 @@ async fn main() -> anyhow::Result<()> {
             // The startup probe also gets to finish deleting its Drive document.
             async {
                 let _ = initialization.await;
+            },
+            async {
+                let _ = waraqa_initialization.await;
             },
             async {
                 let _ = model_initialization.await;

@@ -57,13 +57,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/tashkeel-models
           key: tashkeel-models-v1-${{ hashFiles('deploy/tashkeel-models.sh', 'deploy/licenses/tashkeel/**') }}
-      - name: Provision and verify diacritization runtime and models
+      - name: Cache pinned Waraqa OCR models
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/waraqa-models
+          key: waraqa-models-v1-${{ hashFiles('deploy/waraqa-models.sh', 'deploy/licenses/waraqa/**') }}
+      - name: Provision and verify ONNX runtime and local models
         run: |
           sh deploy/onnxruntime.sh amd64 "$RUNNER_TEMP/onnxruntime"
           sh deploy/tashkeel-models.sh "$RUNNER_TEMP/tashkeel-models"
+          sh deploy/waraqa-models.sh "$RUNNER_TEMP/waraqa-models"
           echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/libonnxruntime.so" >> "$GITHUB_ENV"
           echo "TASHKEEL_MODEL_CACHE=$RUNNER_TEMP/tashkeel-models" >> "$GITHUB_ENV"
-      - name: Test real diacritization models and document preservation
+          echo "WARAQA_MODEL_CACHE=$RUNNER_TEMP/waraqa-models" >> "$GITHUB_ENV"
+      - name: Test real diacritization and Waraqa OCR models
         run: cargo test --locked -- --ignored --test-threads=1
 
   browser:
@@ -124,12 +131,19 @@ jobs:
         with:
           path: ${{ runner.temp }}/tashkeel-models
           key: tashkeel-models-v1-${{ hashFiles('deploy/tashkeel-models.sh', 'deploy/licenses/tashkeel/**') }}
-      - name: Provision and verify diacritization runtime and models
+      - name: Cache pinned Waraqa OCR models
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/waraqa-models
+          key: waraqa-models-v1-${{ hashFiles('deploy/waraqa-models.sh', 'deploy/licenses/waraqa/**') }}
+      - name: Provision and verify ONNX runtime and local models
         run: |
           sh deploy/onnxruntime.sh amd64 "$RUNNER_TEMP/onnxruntime"
           sh deploy/tashkeel-models.sh "$RUNNER_TEMP/tashkeel-models"
+          sh deploy/waraqa-models.sh "$RUNNER_TEMP/waraqa-models"
           echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/libonnxruntime.so" >> "$GITHUB_ENV"
           echo "TASHKEEL_MODEL_CACHE=$RUNNER_TEMP/tashkeel-models" >> "$GITHUB_ENV"
+          echo "WARAQA_MODEL_CACHE=$RUNNER_TEMP/waraqa-models" >> "$GITHUB_ENV"
       - name: Build the app, mocks, and assets
         run: |
           cargo build --locked --bin arlang-tools --example mock_wit --example mock_ocr

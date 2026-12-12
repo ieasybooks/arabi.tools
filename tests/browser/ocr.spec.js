@@ -17,8 +17,8 @@ function pdf(pages) {
 
 const text = "مرحبا بالعالم\nهذا نص من صفحة كتاب.";
 for (const locale of [
-  { code: "ar", dir: "rtl", name: "استخراج النص من الصور", file: "ملف PDF أو صورة", submit: "ابدأ استخراج النص", done: "اكتمل استخراج النص.", downloads: ["تنزيل النص (TXT)", "تنزيل مستند Word (DOCX)", "تنزيل بيانات الصفحات (JSON)"], invalid: "الملف \u2068bad.gif\u2069 ليس بصيغة PDF أو JPG أو PNG.", unreadable: "لم نتمكن من قراءة الملف.", pageCap: "الملف يتجاوز الحد الأقصى البالغ 1000 صفحة.", unavailable: "أداة استخراج النص غير متاحة مؤقتًا." },
-  { code: "en", dir: "ltr", name: "Text recognition (OCR)", file: "PDF or image file", submit: "Extract text", done: "Text recognition complete.", downloads: ["Download text (.txt)", "Download Word document (.docx)", "Download pages (.json)"], invalid: "\u2068bad.gif\u2069 is not a PDF, JPG or PNG file.", unreadable: "We could not read this file.", pageCap: "The file exceeds the 1000-page limit.", unavailable: "Text recognition is temporarily unavailable." },
+  { code: "ar", dir: "rtl", name: "استخراج النص من الصور", waraqa: "ورقة", file: "ملف PDF أو صورة", submit: "ابدأ استخراج النص", done: "اكتمل استخراج النص.", downloads: ["تنزيل النص (TXT)", "تنزيل مستند Word (DOCX)", "تنزيل بيانات الصفحات (JSON)"], invalid: "الملف \u2068bad.gif\u2069 ليس بصيغة PDF أو JPG أو PNG.", unreadable: "لم نتمكن من قراءة الملف.", pageCap: "الملف يتجاوز الحد الأقصى البالغ 1000 صفحة.", waraqaCap: "الملف يتجاوز الحد الأقصى البالغ 25 صفحة.", waraqaHint: "25 صفحة", waraqaPrivacy: "بنموذج ورقة", unavailable: "أداة استخراج النص غير متاحة مؤقتًا." },
+  { code: "en", dir: "ltr", name: "Text recognition (OCR)", waraqa: "Waraqa", file: "PDF or image file", submit: "Extract text", done: "Text recognition complete.", downloads: ["Download text (.txt)", "Download Word document (.docx)", "Download pages (.json)"], invalid: "\u2068bad.gif\u2069 is not a PDF, JPG or PNG file.", unreadable: "We could not read this file.", pageCap: "The file exceeds the 1000-page limit.", waraqaCap: "The file exceeds the 25-page limit.", waraqaHint: "25 pages", waraqaPrivacy: "with Waraqa", unavailable: "Text recognition is temporarily unavailable." },
 ]) {
   async function open(page, url = "/ocr") {
     await page.goto(url);
@@ -32,7 +32,8 @@ for (const locale of [
     page.on("pageerror", (error) => errors.push(error.message));
     await open(page);
     await expect(page.getByRole("heading", { name: locale.name, exact: true })).toBeVisible();
-    await expect(page.getByText(/Google Drive/)).toBeVisible();
+    await expect(page.getByRole("radio", { name: "Google Drive", exact: true })).toBeChecked();
+    await expect(page.locator(".privacy-note")).toContainText("Google Drive");
     if (process.env.OCR_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.OCR_SCREENSHOT_DIR, `ocr-upload-${locale.code}.png`), fullPage: true });
     await page.evaluate(() => { window.__sentinel = performance.timeOrigin; window.__fileInput = document.querySelector("[name=file]"); });
     await page.getByLabel(locale.file, { exact: true }).setInputFiles({ name: "book.pdf", mimeType: "application/pdf", buffer: pdf(3) });
@@ -82,6 +83,31 @@ for (const locale of [
     await file.setInputFiles({ name: "too-many.pdf", mimeType: "application/pdf", buffer: pdf(1001) });
     await page.getByRole("button", { name: locale.submit, exact: true }).click();
     await expect(page.getByRole("alert")).toHaveText(locale.pageCap);
+  });
+
+  test(`OCR Waraqa model picker, 25-page cap, and local run in ${locale.code}`, async ({ page }) => {
+    test.skip(!process.env.WARAQA_MODEL_CACHE, "WARAQA_MODEL_CACHE is not set");
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await open(page);
+    const waraqa = page.getByRole("radio", { name: locale.waraqa, exact: true });
+    await expect(waraqa).toBeEnabled();
+    await waraqa.check();
+    await expect(page.locator(".dropzone-hint")).toContainText(locale.waraqaHint);
+    await expect(page.locator("[data-workspace='ocr'] > .privacy-note")).toContainText(locale.waraqaPrivacy);
+
+    const file = page.getByLabel(locale.file, { exact: true });
+    await file.setInputFiles({ name: "too-many-waraqa.pdf", mimeType: "application/pdf", buffer: pdf(26) });
+    await page.getByRole("button", { name: locale.submit, exact: true }).click();
+    await expect(page.getByRole("alert")).toHaveText(locale.waraqaCap);
+
+    await file.setInputFiles({ name: "two-pages.pdf", mimeType: "application/pdf", buffer: pdf(2) });
+    await page.getByRole("button", { name: locale.submit, exact: true }).click();
+    await expect(page.locator(".submission-status")).toHaveText(locale.done, { timeout: 60_000 });
+    await expect(page.locator("[data-result='ocr']")).toHaveAttribute("data-model-value", "waraqa");
+    await expect(page.locator("[data-result='ocr'] .privacy-note")).toContainText(locale.waraqaPrivacy);
+    await expect(page.locator("[data-ocr-position]")).toContainText("2");
+    expect(errors).toEqual([]);
   });
 
   test(`OCR unavailable in ${locale.code}, transcription still available`, async ({ page }) => {

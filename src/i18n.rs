@@ -6,7 +6,7 @@ use topcoat::cookie::{Cookies, cookies};
 
 use crate::queue::Rejection;
 use crate::tools::diacritization::{MAX_TEXT_CHARACTERS, Model, Problem};
-use crate::tools::ocr::{DocumentProblem, MAX_PAGES};
+use crate::tools::ocr::{DocumentProblem, Engine};
 use crate::tools::transcription::{AudioProblem, MAX_DURATION};
 use crate::tools::{KEEP_FINISHED, MAX_UPLOAD_BYTES};
 
@@ -186,7 +186,7 @@ impl Locale {
         }
     }
 
-    pub fn document_problem(self, problem: DocumentProblem) -> String {
+    pub fn document_problem(self, problem: DocumentProblem, engine: Engine) -> String {
         let text = &self.text().ocr;
         match problem {
             DocumentProblem::Missing => text.missing.into(),
@@ -194,21 +194,52 @@ impl Locale {
             DocumentProblem::Unreadable => text.unreadable.into(),
             DocumentProblem::TooLarge => self.too_large(),
             DocumentProblem::TooManyPages => match self {
-                Self::Ar => format!("الملف يتجاوز الحد الأقصى البالغ {MAX_PAGES} صفحة."),
-                Self::En => format!("The file exceeds the {MAX_PAGES}-page limit."),
+                Self::Ar => format!(
+                    "الملف يتجاوز الحد الأقصى البالغ {} صفحة.",
+                    engine.max_pages()
+                ),
+                Self::En => format!("The file exceeds the {}-page limit.", engine.max_pages()),
             },
         }
     }
 
-    pub fn ocr_limits(self) -> String {
-        match self {
-            Self::Ar => format!(
-                "ملف PDF أو JPG أو PNG واحد، حتى {} ميغابايت و{MAX_PAGES} صفحة. نتعرّف على اللغة تلقائيًا.",
-                max_megabytes()
+    pub fn ocr_engine(self, engine: Engine) -> &'static str {
+        let text = &self.text().ocr;
+        match engine {
+            Engine::Drive => text.drive,
+            Engine::Waraqa => text.waraqa,
+        }
+    }
+
+    pub fn ocr_privacy(self, engine: Engine) -> &'static str {
+        let text = &self.text().ocr;
+        match engine {
+            Engine::Drive => text.privacy,
+            Engine::Waraqa => text.privacy_waraqa,
+        }
+    }
+
+    pub fn ocr_limits(self, engine: Engine) -> String {
+        match (self, engine) {
+            (Self::Ar, Engine::Drive) => format!(
+                "ملف PDF أو JPG أو PNG واحد، حتى {} ميغابايت و{} صفحة. نتعرّف على اللغة تلقائيًا.",
+                max_megabytes(),
+                engine.max_pages()
             ),
-            Self::En => format!(
-                "One PDF, JPG or PNG, up to {} MB and {MAX_PAGES} pages. The language is detected automatically.",
-                max_megabytes()
+            (Self::En, Engine::Drive) => format!(
+                "One PDF, JPG or PNG, up to {} MB and {} pages. The language is detected automatically.",
+                max_megabytes(),
+                engine.max_pages()
+            ),
+            (Self::Ar, Engine::Waraqa) => format!(
+                "ملف PDF أو JPG أو PNG واحد، حتى {} ميغابايت و{} صفحة. مخصّص للعربية ويحافظ على التشكيل.",
+                max_megabytes(),
+                engine.max_pages()
+            ),
+            (Self::En, Engine::Waraqa) => format!(
+                "One PDF, JPG or PNG, up to {} MB and {} pages. Built for Arabic and preserves diacritics.",
+                max_megabytes(),
+                engine.max_pages()
             ),
         }
     }
@@ -479,6 +510,11 @@ pub struct OcrText {
     pub input_formats: &'static str,
     pub output_formats: &'static str,
     pub all_tools: &'static str,
+    pub model: &'static str,
+    pub drive: &'static str,
+    pub waraqa: &'static str,
+    pub choose_model: &'static str,
+    pub model_unavailable: &'static str,
     pub preview_title: &'static str,
     pub file_label: &'static str,
     pub choose_file: &'static str,
@@ -510,6 +546,7 @@ pub struct OcrText {
     pub unreadable: &'static str,
     pub unavailable: &'static str,
     pub privacy: &'static str,
+    pub privacy_waraqa: &'static str,
 }
 
 /// OCR review controls and local preview messages.
@@ -830,6 +867,11 @@ static AR: Text = Text {
         input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
         all_tools: "كل الأدوات",
+        model: "النموذج",
+        drive: "Google Drive",
+        waraqa: "ورقة",
+        choose_model: "اختر نموذج استخراج النص: Google Drive أو ورقة.",
+        model_unavailable: "النموذج المختار غير متاح مؤقتًا. جرّب النموذج الآخر أو عُد لاحقًا.",
         preview_title: "النص صفحةً صفحة",
         file_label: "ملف PDF أو صورة",
         choose_file: "اختر ملف PDF أو صورة، أو اسحبه وأفلته هنا",
@@ -860,6 +902,7 @@ static AR: Text = Text {
         unreadable: "لم نتمكن من قراءة الملف. تأكد من سلامته وأنه غير محمي بكلمة مرور.",
         unavailable: "أداة استخراج النص غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
         privacy: "نرسل الصفحات إلى Google Drive لاستخراج النص ونحذفها منه فورًا بعد ذلك. نحذف ملفك عند انتهاء المهمة، والنتائج بعد 30 دقيقة.",
+        privacy_waraqa: "تُعالَج الصفحات على خادمنا بنموذج ورقة دون إرسالها إلى طرف ثالث. نحذف ملفك عند انتهاء المهمة، والنتائج بعد 30 دقيقة.",
     },
 };
 
@@ -1085,6 +1128,11 @@ static EN: Text = Text {
         input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
         all_tools: "All tools",
+        model: "Model",
+        drive: "Google Drive",
+        waraqa: "Waraqa",
+        choose_model: "Choose an OCR model: Google Drive or Waraqa.",
+        model_unavailable: "The selected model is temporarily unavailable. Try the other model or return later.",
         preview_title: "Text by page",
         file_label: "PDF or image file",
         choose_file: "Choose a PDF or image, or drop it here",
@@ -1115,5 +1163,37 @@ static EN: Text = Text {
         unreadable: "We could not read this file. Check that it is valid and is not password protected.",
         unavailable: "Text recognition is temporarily unavailable. Please try again later.",
         privacy: "Pages are sent to Google Drive for OCR and deleted right afterward. We delete your upload when the job ends and results after 30 minutes.",
+        privacy_waraqa: "Pages are processed on our server with Waraqa without sending them to a third party. We delete your upload when the job ends and results after 30 minutes.",
     },
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_page_limits_and_messages_distinguish_drive_and_waraqa() {
+        assert!(
+            Locale::Ar
+                .document_problem(DocumentProblem::TooManyPages, Engine::Drive)
+                .contains("1000")
+        );
+        assert!(
+            Locale::En
+                .document_problem(DocumentProblem::TooManyPages, Engine::Drive)
+                .contains("1000-page")
+        );
+        assert!(
+            Locale::Ar
+                .document_problem(DocumentProblem::TooManyPages, Engine::Waraqa)
+                .contains("25")
+        );
+        assert!(
+            Locale::En
+                .document_problem(DocumentProblem::TooManyPages, Engine::Waraqa)
+                .contains("25-page")
+        );
+        assert!(Locale::Ar.ocr_limits(Engine::Waraqa).contains("25 صفحة"));
+        assert!(Locale::En.ocr_limits(Engine::Waraqa).contains("25 pages"));
+    }
+}

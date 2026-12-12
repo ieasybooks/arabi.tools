@@ -14,6 +14,7 @@ futures-util = "0.3.34"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"] }
 pdfium-render = { version = "0.9.4", default-features = false, features = ["pdfium_7881", "image_025", "thread_safe"] }
 rand = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -29,6 +30,7 @@ tokio-util = { version = "0.7.20", features = ["io", "rt"] }
 topcoat = { version = "0.10.0", features = ["multipart"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+waraqa = { git = "https://github.com/ieasybooks/waraqa-rs", branch = "feat/initial-waraqa-rs" }
 
 [dev-dependencies]
 aws-lc-rs = "1.18.2"

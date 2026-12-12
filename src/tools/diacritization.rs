@@ -178,7 +178,8 @@ impl Diacritization {
                 engines.get().is_none(),
                 "diacritization was already initialized"
             );
-            let pool = EnginePool::load(cache_dir, runtime_path, super::limits().running)?;
+            let pool =
+                EnginePool::load(cache_dir, runtime_path.as_deref(), super::limits().running)?;
             engines
                 .set(Arc::new(pool))
                 .map_err(|_| anyhow::anyhow!("diacritization was already initialized"))

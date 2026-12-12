@@ -1,5 +1,5 @@
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, ensure};
@@ -50,23 +50,25 @@ struct Entry {
 impl EnginePool {
     pub fn load(
         cache_dir: PathBuf,
-        runtime_path: Option<PathBuf>,
+        runtime_path: Option<&Path>,
         limit: usize,
     ) -> anyhow::Result<Self> {
         ensure!(limit >= 2, "diacritization needs room for both models");
+        let environment = crate::tools::onnx::environment(runtime_path)?;
         let pool = Self::new(
             limit,
             Box::new(move |model| {
                 let directory = models::model_dir(model, &cache_dir);
                 models::verify(model, &directory).with_context(|| format!("verifying {model}"))?;
-                let mut engine = Diacritizer::load(
+                let mut engine = Diacritizer::load_with_environment(
                     model,
                     &directory,
                     InferenceOptions {
                         threads: 1,
                         chunk_size: CHUNK_SCALARS,
-                        runtime_path: runtime_path.clone(),
+                        runtime_path: None,
                     },
+                    &environment,
                 )
                 .with_context(|| format!("loading {model}"))?;
                 // A real prediction checks runtime/model compatibility before accepting jobs.

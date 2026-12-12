@@ -26,6 +26,13 @@ async fn main() -> anyhow::Result<()> {
         &slots,
     )
     .await?;
+    if let Some(cache) = std::env::var_os("WARAQA_MODEL_CACHE") {
+        ocr.initialize_waraqa(
+            std::path::Path::new(&cache),
+            std::env::var_os("ORT_DYLIB_PATH").map(Into::into),
+        )
+        .await?;
+    }
     ocr.queue.spawn_sweeper();
     let mut wit = WitConfig::new(["dev"]);
     wit.api_url = std::env::var("WIT_API_URL").unwrap_or_else(|_| "http://127.0.0.1:9804".into());
@@ -53,6 +60,7 @@ async fn main() -> anyhow::Result<()> {
         drive: None,
         pdfium_library: None,
         tashkeel_model_cache: None,
+        waraqa_model_cache: None,
         onnxruntime_library: None,
     };
     // The example serves the same app assets as the normal binary. Topcoat's bundler

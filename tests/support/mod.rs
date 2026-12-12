@@ -113,7 +113,8 @@ impl TestApp {
         Self::start_with_tools(Setup::default(), ocr, diacritization).await
     }
 
-    async fn start_with_tools(
+    #[allow(dead_code)] // Used by multi-tool real-model integration tests.
+    pub async fn start_with_tools(
         setup: Setup<'_>,
         ocr: Ocr,
         diacritization: Diacritization,
@@ -156,6 +157,7 @@ impl TestApp {
             drive: None,
             pdfium_library: None,
             tashkeel_model_cache: None,
+            waraqa_model_cache: None,
             onnxruntime_library: None,
         };
         let assets = tokio::task::spawn_blocking(Assets::load).await??;

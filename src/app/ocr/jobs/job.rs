@@ -31,7 +31,7 @@ use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
 use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
 use crate::tools::ocr::{
-    Document, DocumentProblem, MAX_UPLOAD_BYTES, Ocr, UploadedDocument, download_name,
+    Document, DocumentProblem, Engine, MAX_UPLOAD_BYTES, Ocr, UploadedDocument, download_name,
 };
 
 const PDF_MODULE: Asset = asset!("../../vendor/pdfjs/pdf.min.mjs");
@@ -301,6 +301,8 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
             class="result ocr-review"
             data-result="ocr"
             data-job-id=(id.to_string())
+            data-model=(locale.ocr_engine(document.engine))
+            data-model-value=(document.engine.as_str())
             data-labels=(labels)
             data-pdf-module=(PDF_MODULE)
             data-pdf-worker=(PDF_WORKER)
@@ -323,7 +325,9 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
                 source_panel(locale: locale, id: id.clone())
                 text_panel(locale: locale, document: document.clone())
             </div>
-            crate::workspace::privacy_note(text: text.privacy.to_owned())
+            crate::workspace::privacy_note(
+                text: locale.ocr_privacy(document.engine).to_owned()
+            )
         </div>
     })
 }
@@ -594,25 +598,38 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
     };
-    let refused = |problem| {
+    let refused = |problem, engine| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(Reply::Error {
-                error: locale.document_problem(problem),
+                error: locale.document_problem(problem, engine),
                 job: None,
             }),
         )
     };
-    let (upload, file_name) = match receive(&mut form).await? {
+    let default_engine = ocr.default_engine().unwrap_or(Engine::Drive);
+    let (upload, file_name, model) = match receive(&mut form).await? {
         Ok(received) => received,
-        Err(problem) => return Ok(refused(problem)),
+        Err(problem) => return Ok(refused(problem, default_engine)),
     };
-    let upload = match ocr.validate(upload).await {
+    let engine = match chosen_engine(cx, model.as_deref()) {
+        Ok(engine) => engine,
+        Err((status, message)) => {
+            return Ok((
+                status,
+                Json(Reply::Error {
+                    error: message.to_owned(),
+                    job: None,
+                }),
+            ));
+        }
+    };
+    let upload = match ocr.validate(upload, engine).await {
         Ok(upload) => upload,
-        Err(problem) => return Ok(refused(problem)),
+        Err(problem) => return Ok(refused(problem, engine)),
     };
     Ok(
-        match ocr.submit(reservation, upload, download_name(&file_name)) {
+        match ocr.submit(reservation, upload, download_name(&file_name), engine) {
             Ok(()) => {
                 cookies(cx).add(cookie! {
                     COOKIE = id.to_string();
@@ -634,28 +651,65 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     )
 }
 
+fn chosen_engine(cx: &Cx, value: Option<&str>) -> Result<Engine, (StatusCode, &'static str)> {
+    let text = &Locale::of(cx).text().ocr;
+    let ocr = app_context::<Ocr>(cx);
+    let engine = match value {
+        Some(value) => value
+            .trim()
+            .parse()
+            .map_err(|()| (StatusCode::UNPROCESSABLE_ENTITY, text.choose_model))?,
+        None => ocr
+            .default_engine()
+            .ok_or((StatusCode::SERVICE_UNAVAILABLE, text.unavailable))?,
+    };
+    if !ocr.engine_available(engine) {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, text.model_unavailable));
+    }
+    Ok(engine)
+}
+
 async fn receive(
     form: &mut Multipart,
-) -> Result<Result<(UploadedDocument, String), DocumentProblem>> {
+) -> Result<Result<(UploadedDocument, String, Option<String>), DocumentProblem>> {
     let mut received = None;
+    let mut model = None;
     while let Some(mut field) = form.next_field().await? {
-        if field.name() != Some("file") {
-            continue;
+        match field.name() {
+            Some("model") => {
+                if model.is_some() {
+                    return Ok(Err(DocumentProblem::WrongType));
+                }
+                // Model identifiers are short; never collect an arbitrary multipart field.
+                let mut bytes = Vec::new();
+                while let Some(chunk) = field.chunk().await? {
+                    if bytes.len() + chunk.len() > 32 {
+                        return Ok(Err(DocumentProblem::WrongType));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                model = Some(String::from_utf8(bytes).unwrap_or_default());
+            }
+            Some("file") => {
+                if received.is_some() {
+                    return Ok(Err(DocumentProblem::WrongType));
+                }
+                let name = field.file_name().unwrap_or_default().to_owned();
+                let document = match UploadedDocument::new(&name) {
+                    Ok(document) => document,
+                    Err(problem) => return Ok(Err(problem)),
+                };
+                if !save(&mut field, &document.path).await? {
+                    return Ok(Err(DocumentProblem::TooLarge));
+                }
+                received = Some((document, name));
+            }
+            _ => {}
         }
-        if received.is_some() {
-            return Ok(Err(DocumentProblem::WrongType));
-        }
-        let name = field.file_name().unwrap_or_default().to_owned();
-        let document = match UploadedDocument::new(&name) {
-            Ok(document) => document,
-            Err(problem) => return Ok(Err(problem)),
-        };
-        if !save(&mut field, &document.path).await? {
-            return Ok(Err(DocumentProblem::TooLarge));
-        }
-        received = Some((document, name));
     }
-    Ok(received.ok_or(DocumentProblem::Missing))
+    Ok(received
+        .map(|(document, name)| (document, name, model))
+        .ok_or(DocumentProblem::Missing))
 }
 
 async fn save(field: &mut Field<'_>, path: &std::path::Path) -> Result<bool> {
