@@ -116,7 +116,11 @@
     // If they are all above the visitor's view, scroll by the space they took, so what the visitor
     // is reading does not move. A browser that anchors scrolling has then nothing left to correct.
     const holdReadingPosition = () => {
-      const lines = [previous, root.querySelector('.upload-progress')].filter(line => line?.getClientRects().length);
+      const lines = [
+        previous,
+        root.querySelector('.upload-progress'),
+        root.hasAttribute('data-privacy-differs') ? root.querySelector(':scope > .privacy-note') : null,
+      ].filter(line => line?.getClientRects().length);
       const above = lines.every(line => line.getBoundingClientRect().bottom <= 0);
       const top = output.getBoundingClientRect().top;
       return () => {

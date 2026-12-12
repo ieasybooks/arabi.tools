@@ -9,6 +9,9 @@ services:
       PORT: "3000"
       TMPDIR: /tmp
       CLIENT_IP_HEADER: CF-Connecting-IP
+      MALLOC_MMAP_THRESHOLD_: "131072"
+      MALLOC_ARENA_MAX: "2"
+    mem_limit: 6g
     restart: unless-stopped
     stop_grace_period: 5m
     healthcheck:

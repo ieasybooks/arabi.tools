@@ -21,7 +21,7 @@ use crate::icons;
 use crate::meta::PageMeta;
 use crate::queue::Rejection;
 use crate::result_controls::{COPY_SCRIPT, SEARCH_SCRIPT};
-use crate::tools::ocr::{EXTENSIONS, MAX_UPLOAD_BYTES, Ocr};
+use crate::tools::ocr::{EXTENSIONS, Engine, MAX_UPLOAD_BYTES, Ocr};
 use crate::workspace::FileKind;
 
 pub(super) const REVIEW_SCRIPT: Asset = asset!("./ocr-review.js");
@@ -41,11 +41,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         <section class="workspace">
             <div class="container workspace-layout">
                 <div class="workspace-entry">
-                    if !ocr.is_available() {
-                        <div class="workspace-card">
-                            <p class="notice" role="status">(text.unavailable)</p>
-                        </div>
-                    } else {
+                    if let Some(default_engine) = ocr.default_engine() {
                         match ocr.queue.availability(client_ip(cx)) {
                             Err(rejection) => {
                                 <div class="workspace-card">
@@ -63,9 +59,13 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 </div>
                             }
                             Ok(()) => {
-                                upload_form(locale: locale)
+                                upload_form(locale: locale, default_engine: default_engine)
                             }
                         }
+                    } else {
+                        <div class="workspace-card">
+                            <p class="notice" role="status">(text.unavailable)</p>
+                        </div>
                     }
                 </div>
             </div>
@@ -80,12 +80,20 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
 /// This input stays mounted while the shard observes only the accepted job.
 #[component]
-async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
+async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
     let workspace = &locale.text().workspace;
+    let ocr = app_context::<Ocr>(cx);
+    let all_available = Engine::ALL
+        .into_iter()
+        .all(|engine| ocr.engine_available(engine));
     let job = signal(cx, String::new);
     Ok(view! {
-        <div data-workspace="ocr" data-previous=(workspace.previous_result)>
+        <div
+            data-workspace="ocr"
+            data-previous=(workspace.previous_result)
+            data-previous-model=(workspace.previous_model)
+        >
             <form
                 id="upload-form"
                 class="upload workspace-input"
@@ -101,6 +109,7 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                 data-wrong-file=(text.wrong_file)
                 data-too-large=(locale.too_large())
                 data-failed=(text.upload_failed)
+                data-model-unavailable=(text.model_unavailable)
                 data-uploading=(text.uploading)
                 data-reserving=(workspace.reserving)
                 data-validating=(workspace.validating)
@@ -122,16 +131,20 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                         icon(data: icons::UPLOAD, size: 24)
                     </span>
                     <p class="dropzone-title">(text.choose_file)</p>
-                    <p class="dropzone-hint">(locale.ocr_limits())</p>
+                    <p class="dropzone-hint">(locale.ocr_limits(default_engine))</p>
                     crate::workspace::file_row(locale: locale, kinds: KINDS)
                 </div>
-                <p id="upload-error" class="error" role="alert" hidden=(true)></p>
-                <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
+                model_choice(locale: locale, selected: default_engine)
                 <div class="form-actions">
                     <button type="submit" class="button primary" disabled=(true)>
                         (text.submit)
                     </button>
                 </div>
+                if !all_available {
+                    <p class="hint model-unavailable">(text.partial_unavailable)</p>
+                }
+                <p id="upload-error" class="error" role="alert" hidden=(true)></p>
+                <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
                 <div class="upload-progress" hidden=(true)>
                     <progress max="100" aria-label=(text.uploading)></progress>
                     <p id="job-status" class="submission-status" role="status"></p>
@@ -143,7 +156,7 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                     )
                 </div>
             </form>
-            crate::workspace::privacy_note(text: text.privacy.to_owned())
+            crate::workspace::privacy_note(text: locale.ocr_privacy(default_engine))
             crate::workspace::bridge(job: job.clone())
             <div class="workspace-observer" hidden=(true)>
                 jobs::job::observe(job: $(job.get()))
@@ -151,6 +164,38 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
             crate::workspace::review(locale: locale, placeholder: None)
         </div>
         <noscript><p class="notice">(text.needs_javascript)</p></noscript>
+    })
+}
+
+/// The OCR engine: a quiet group of native radios after a small label.
+#[component]
+async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl View> {
+    let text = &locale.text().ocr;
+    let ocr = app_context::<Ocr>(cx);
+    Ok(view! {
+        <fieldset class="model-choice">
+            <legend class="visually-hidden">(text.model)</legend>
+            <span class="model-choice-label" aria-hidden="true">(text.model)</span>
+            for engine in Engine::ALL {
+                <label>
+                    <input
+                        type="radio"
+                        name="model"
+                        value=(engine.as_str())
+                        data-limits=(locale.ocr_limits(engine))
+                        data-privacy=(locale.ocr_privacy(engine))
+                        checked=(selected == engine)
+                        disabled=(!ocr.engine_available(engine))
+                    >
+                    <bdi
+                        lang=(if engine == Engine::Drive { "en" } else { locale.code() })
+                        dir=(if engine == Engine::Drive { "ltr" } else { locale.dir() })
+                    >
+                        (locale.ocr_engine(engine))
+                    </bdi>
+                </label>
+            }
+        </fieldset>
     })
 }
 

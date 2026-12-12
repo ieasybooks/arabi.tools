@@ -10,5 +10,6 @@
 !deploy/pdfium.sh
 !deploy/onnxruntime.sh
 !deploy/tashkeel-models.sh
+!deploy/waraqa-models.sh
 !deploy/licenses/
 !deploy/licenses/**

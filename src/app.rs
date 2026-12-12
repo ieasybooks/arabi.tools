@@ -18,8 +18,8 @@ use topcoat::{
     font::{Font, UnicodeRange, UnicodeRanges, font},
     icon::icon,
     router::{
-        Body, BodyLimit, ForwardedHeader, Router, RouterBuilderDiscoverExt, Slot, StatusCode,
-        TrustedProxies,
+        Body, BodyLimit, ForwardedHeader, HeaderName, Router, RouterBuilderDiscoverExt, Slot,
+        StatusCode, TrustedProxies,
         content::Json,
         error::NotFoundError,
         header::{CACHE_CONTROL, CONTENT_TYPE},
@@ -32,7 +32,6 @@ use topcoat::{
     view::{Unescaped, View, component, error_boundary, view},
 };
 
-use crate::config::Config;
 use crate::i18n::Locale;
 use crate::icons;
 use crate::meta::{PageMeta, origin};
@@ -67,7 +66,7 @@ const FORM_OVERHEAD: usize = 64 * 1024;
 
 /// The site's router. `assets` must be bundled from the same build.
 pub fn router(
-    config: &Config,
+    client_ip_header: Option<&HeaderName>,
     transcription: Transcription,
     ocr: Ocr,
     diacritization: Diacritization,
@@ -89,7 +88,7 @@ pub fn router(
         .layer(BodyLimit::max(upload_limit).at("/diacritize/jobs/{id}/document"))
         .layer(BodyLimit::max(upload_limit).at("/ocr/jobs"))
         .layer(BodyLimit::max(upload_limit).at("/transcribe/jobs"));
-    if let Some(header) = &config.client_ip_header {
+    if let Some(header) = client_ip_header {
         // The proxy in front of the app is the only way in, so trust its header.
         router = router.trusted_proxies(
             TrustedProxies::new()

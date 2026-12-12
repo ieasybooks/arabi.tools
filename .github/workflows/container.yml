@@ -11,7 +11,12 @@ on:
       - src/**/*.css
       - src/**/*.mjs
       - src/app/vendor/**
+      - src/app/ocr.rs
       - src/app/ocr/**
+      - src/tools/ocr.rs
+      - src/tools/onnx.rs
+      - src/tools/pool.rs
+      - tests/fixtures/arabic_ocr.png
       - compose.yaml
       - deploy/**
       - Cargo.toml
@@ -19,6 +24,7 @@ on:
       - rust-toolchain.toml
       - .github/workflows/container.yml
       - .github/scripts/diacritization-smoke.py
+      - .github/scripts/waraqa-smoke.py
   workflow_dispatch:
 
 permissions:
@@ -64,7 +70,7 @@ jobs:
           }
           trap cleanup EXIT
           curl --fail --silent --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:3999/apps > /dev/null
-          docker run --detach --name arlang-ci --network host \
+          docker run --detach --name arlang-ci --network host --memory=6g \
             --env WIT_TOKENS_AR=ci-placeholder --env WIT_API_URL=http://127.0.0.1:3999 arlang-tools:ci
           for ((attempt = 0; attempt < 90; attempt++)); do
             health=$(docker inspect --format '{{.State.Health.Status}}' arlang-ci)
@@ -112,5 +118,6 @@ jobs:
           print("Arabic and English pages, OCR viewer, worker and image decoders are bundled and available.")
           PY
           python3 .github/scripts/diacritization-smoke.py
+          python3 .github/scripts/waraqa-smoke.py
           docker stop --time 300 arlang-ci
           test "$(docker inspect --format '{{.State.ExitCode}}' arlang-ci)" = 0

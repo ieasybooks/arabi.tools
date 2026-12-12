@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use arlang_tools::app;
-use arlang_tools::config::Config;
 use arlang_tools::queue::{JobId, Limits, Queue, Slots, Status, Upload};
 use arlang_tools::tools::RUNNING_JOBS;
 use arlang_tools::tools::diacritization::Diacritization;
@@ -113,7 +112,7 @@ impl TestApp {
         Self::start_with_tools(Setup::default(), ocr, diacritization).await
     }
 
-    async fn start_with_tools(
+    pub async fn start_with_tools(
         setup: Setup<'_>,
         ocr: Ocr,
         diacritization: Diacritization,
@@ -147,26 +146,15 @@ impl TestApp {
         let mut transcription =
             Transcription::new_with_max_duration(configured, setup.max_duration, &slots).await?;
         transcription.queue = Queue::new(setup.limits, &slots);
-        let config = Config {
-            host: "127.0.0.1".into(),
-            port: 0,
-            wit_tokens: vec![],
-            wit_api_url: Some(wit.uri()),
-            client_ip_header: None,
-            drive: None,
-            pdfium_library: None,
-            tashkeel_model_cache: None,
-            onnxruntime_library: None,
-        };
         let assets = tokio::task::spawn_blocking(Assets::load).await??;
         let router = app::router(
-            &config,
+            None,
             transcription.clone(),
             ocr.clone(),
             diacritization.clone(),
             assets.bundle.clone(),
         )?;
-        let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let base_url = format!("http://{}", listener.local_addr()?);
         let (shutdown, stop) = oneshot::channel();
         let service = RouterService::new(router).shutdown_timeout(Duration::from_secs(1));

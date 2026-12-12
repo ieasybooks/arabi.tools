@@ -17,7 +17,7 @@ topcoat asset bundle --bin arlang-tools
 npm test --prefix tests/browser
 ```
 
-It starts mock Wit on port 9804, the site with mock Drive and real diacritization on port 3204, and the site without OCR or diacritization on port 3205. All three ports must be free. Set `TAHWEEL_TEST_PDFIUM` to the pinned PDFium library for OCR browser tests, and provision the diacritization models and runtime as described below before running the browser suite. CI runs it on pull requests and keeps traces and screenshots of failures as the `browser-failures` artifact.
+It starts mock Wit on port 9804, the site with mock Drive, real local Waraqa OCR, and real diacritization on port 3204, and the site without OCR or diacritization on port 3205. All three ports must be free. Set `TAHWEEL_TEST_PDFIUM` to the pinned PDFium library for OCR browser tests, and provision the diacritization models, Waraqa models, and runtime as described below before running the browser suite. CI runs it on pull requests and keeps traces and screenshots of failures as the `browser-failures` artifact.
 
 Run the same suite with `BROWSER=webkit npm test --prefix tests/browser` for all changed workflows in WebKit. The named Chromium/WebKit search and highlight cases always use their named engine. Clipboard success uses the real Chromium clipboard; WebKit uses exact-payload readback because Playwright cannot grant that engine clipboard permissions. Denied and missing clipboard cases exercise the actual shared fallback in both engines. This is desktop WebKit on Linux, not a physical Safari/iOS check. On the shared fleet machine, use `browser-suite` (or `BROWSER=webkit browser-suite`) so build, bundle and tests hold the machine lock.
 
@@ -25,7 +25,7 @@ Run the same suite with `BROWSER=webkit npm test --prefix tests/browser` for all
 
 ## OCR tests
 
-`tests/ocr.rs` uses a local Drive mock with fresh generated keys, PNG/JPEG images and generated PDFs. Set `TAHWEEL_TEST_PDFIUM` to include PDF validation, the 1,000-page limit recheck and cancellation cleanup tests. CI installs the pinned library using `deploy/pdfium.sh`. The tests cover both interface languages, all three downloads, progress, queue limits, invalid uploads, unavailable credentials and upload deletion. They never use production credentials. `tests/browser/ocr.spec.js` covers both languages in Chromium, including PDF uploads, live progress, page previews, TXT/DOCX/JSON downloads, errors and unavailable OCR with working transcription. Set `OCR_SCREENSHOT_DIR` to an existing directory to save successful upload/result screenshots.
+`tests/ocr.rs` uses a local Drive mock with fresh generated keys, PNG/JPEG images and generated PDFs, plus an opt-in real-model test for local Waraqa v1 sharing the ONNX Runtime with diacritization. Set `TAHWEEL_TEST_PDFIUM` to include PDF validation, the 1,000-page Drive and 25-page Waraqa limits, and cancellation cleanup tests. CI installs the pinned library using `deploy/pdfium.sh`. The tests cover both interface languages, partial model availability, all three downloads, progress, queue limits, invalid uploads, unavailable credentials and upload deletion. They never use production credentials. `tests/browser/ocr.spec.js` covers both languages in Chromium, including Drive and Waraqa model switching, session persistence, 25-page Waraqa and 1,000-page Drive caps, real Arabic Waraqa OCR, live progress, page previews, TXT/DOCX/JSON downloads, errors and unavailable OCR with working transcription. Set `OCR_SCREENSHOT_DIR` to an existing directory to save successful upload/result screenshots.
 
 `python3 tests/deploy_env.py` verifies generated credential JSON through the installed Docker Compose parser, without starting containers or accessing real keys.
 
@@ -36,10 +36,14 @@ The library tests cover queue cancellation, bounded engine reuse, Unicode text s
 Provision the pinned artifacts and run the real-model tests on Linux x64:
 
 ```sh
+sh deploy/pdfium.sh amd64 /tmp/arabi-pdfium
 sh deploy/onnxruntime.sh amd64 /tmp/arabi-onnxruntime
 sh deploy/tashkeel-models.sh /tmp/arabi-tashkeel-models
+sh deploy/waraqa-models.sh /tmp/arabi-waraqa-models
+export TAHWEEL_TEST_PDFIUM=/tmp/arabi-pdfium/lib/libpdfium.so
 export ORT_DYLIB_PATH=/tmp/arabi-onnxruntime/libonnxruntime.so
 export TASHKEEL_MODEL_CACHE=/tmp/arabi-tashkeel-models
+export WARAQA_MODEL_CACHE=/tmp/arabi-waraqa-models
 cargo test --locked -- --ignored --test-threads=1
 ```
 

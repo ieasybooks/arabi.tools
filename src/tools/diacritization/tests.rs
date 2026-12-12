@@ -1,10 +1,10 @@
 use std::io::{Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::queue::{CancelReason, JobId, Status};
+use crate::tools::pool::EnginePool;
 
 use super::*;
 
@@ -463,79 +463,6 @@ async fn inference_failure_removes_original_and_partial_output_and_releases_the_
         finished(&tool, &next).await.text.as_ref().unwrap().output,
         "مَرْحَبًا"
     );
-}
-
-struct CountedEngine {
-    live: Arc<AtomicUsize>,
-}
-
-impl Engine for CountedEngine {
-    fn diacritize(
-        &mut self,
-        text: &str,
-        progress: &mut dyn FnMut(tashkeel::Progress) -> ControlFlow<()>,
-    ) -> tashkeel::Result<String> {
-        TestEngine.diacritize(text, progress)
-    }
-}
-
-impl Drop for CountedEngine {
-    fn drop(&mut self) {
-        self.live.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-#[test]
-fn pool_reuses_sessions_and_never_exceeds_three_across_model_choices() {
-    let loaded = Arc::new(AtomicUsize::new(0));
-    let live = Arc::new(AtomicUsize::new(0));
-    let count = loaded.clone();
-    let active = live.clone();
-    let pool = EnginePool::new(
-        3,
-        Box::new(move |_| {
-            count.fetch_add(1, Ordering::SeqCst);
-            assert!(active.fetch_add(1, Ordering::SeqCst) < 3);
-            Ok(Box::new(CountedEngine {
-                live: active.clone(),
-            }))
-        }),
-    );
-    drop(pool.borrow(Model::Shakkelha).unwrap());
-    drop(pool.borrow(Model::Catt).unwrap());
-    for _ in 0..5 {
-        drop(pool.borrow(Model::Shakkelha).unwrap());
-        drop(pool.borrow(Model::Catt).unwrap());
-    }
-    assert_eq!(loaded.load(Ordering::SeqCst), 2);
-    let first = pool.borrow(Model::Shakkelha).unwrap();
-    let second = pool.borrow(Model::Shakkelha).unwrap();
-    let third = pool.borrow(Model::Shakkelha).unwrap();
-    assert_eq!(live.load(Ordering::SeqCst), 3);
-    assert_eq!(loaded.load(Ordering::SeqCst), 4);
-    assert!(pool.borrow(Model::Catt).is_err());
-    drop(first);
-    let replacement = pool.borrow(Model::Catt).unwrap();
-    assert_eq!(live.load(Ordering::SeqCst), 3);
-    drop((second, third, replacement));
-    assert_eq!(live.load(Ordering::SeqCst), 3);
-    drop(pool);
-    assert_eq!(live.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn failed_lazy_load_does_not_permanently_consume_pool_capacity() {
-    let fail = AtomicBool::new(true);
-    let pool = EnginePool::new(
-        1,
-        Box::new(move |_| {
-            ensure!(!fail.swap(false, Ordering::SeqCst), "failed model load");
-            Ok(Box::new(TestEngine))
-        }),
-    );
-    assert!(pool.borrow(Model::Catt).is_err());
-    drop(pool.borrow(Model::Catt).unwrap());
-    drop(pool.borrow(Model::Shakkelha).unwrap());
 }
 
 struct SlowEngine {

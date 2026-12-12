@@ -19,7 +19,7 @@ use topcoat::{
 
 use crate::i18n::Locale;
 use crate::queue::{Attempt, JobId, Rejection};
-use crate::tools::ocr::Ocr;
+use crate::tools::ocr::{Engine, Ocr};
 
 /// Remembers only the job accepted in this browser, never one found by client address.
 const COOKIE: &str = "ocr_job";
@@ -52,6 +52,8 @@ enum Reply {
 struct Reservation {
     /// The browser tab's upload attempt, which lets it replace a reservation it lost.
     attempt: Option<String>,
+    /// The selected OCR engine, recorded on the reservation so recovery pages match it.
+    model: Option<String>,
 }
 
 #[route(POST)]
@@ -63,26 +65,57 @@ pub(super) async fn reserve(
     if !ocr.is_available() {
         return Ok(unavailable(cx));
     }
-    let attempt = reservation
-        .and_then(|Form(reservation)| reservation.attempt)
-        .and_then(|attempt| Attempt::parse(&attempt));
-    Ok(match ocr.queue.reserve(client_ip(cx), attempt) {
-        Ok(id) => {
-            let upload = href!(job::upload, job::Id(id.clone())).resolve(cx);
-            let recover = href!(job::recover, job::Id(id.clone())).resolve(cx);
-            let next = href!(job::page, job::Id(id.clone())).resolve(cx);
-            (
-                StatusCode::OK,
-                Json(Reply::Upload {
-                    job_id: id.to_string(),
-                    next,
-                    upload,
-                    recover,
-                }),
-            )
+    let locale = Locale::of(cx);
+    let (attempt, model) = reservation.map_or((None, None), |Form(reservation)| {
+        (reservation.attempt, reservation.model)
+    });
+    let engine = match model.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => None,
+        Some(value) => {
+            let Ok(chosen) = value.parse::<Engine>() else {
+                return Ok((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(Reply::Error {
+                        error: locale.text().ocr.choose_model.to_owned(),
+                        job: None,
+                    }),
+                ));
+            };
+            if !ocr.engine_available(chosen) {
+                return Ok((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(Reply::Error {
+                        error: locale.text().ocr.model_unavailable.to_owned(),
+                        job: None,
+                    }),
+                ));
+            }
+            Some(chosen)
         }
-        Err(rejection) => rejected(cx, rejection),
-    })
+    };
+    let attempt = attempt.and_then(|attempt| Attempt::parse(&attempt));
+    Ok(
+        match ocr
+            .queue
+            .reserve_with_engine(client_ip(cx), attempt, engine.map(Engine::as_str))
+        {
+            Ok(id) => {
+                let upload = href!(job::upload, job::Id(id.clone())).resolve(cx);
+                let recover = href!(job::recover, job::Id(id.clone())).resolve(cx);
+                let next = href!(job::page, job::Id(id.clone())).resolve(cx);
+                (
+                    StatusCode::OK,
+                    Json(Reply::Upload {
+                        job_id: id.to_string(),
+                        next,
+                        upload,
+                        recover,
+                    }),
+                )
+            }
+            Err(rejection) => rejected(cx, rejection),
+        },
+    )
 }
 
 /// The cookie's job page, only while that job is unfinished. Reading it must not watch it

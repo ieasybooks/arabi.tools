@@ -6,7 +6,7 @@ use topcoat::cookie::{Cookies, cookies};
 
 use crate::queue::Rejection;
 use crate::tools::diacritization::{MAX_TEXT_CHARACTERS, Model, Problem};
-use crate::tools::ocr::{DocumentProblem, MAX_PAGES};
+use crate::tools::ocr::{DocumentProblem, Engine};
 use crate::tools::transcription::{AudioProblem, MAX_DURATION};
 use crate::tools::{KEEP_FINISHED, MAX_UPLOAD_BYTES};
 
@@ -193,23 +193,72 @@ impl Locale {
             DocumentProblem::WrongType => text.wrong_type.into(),
             DocumentProblem::Unreadable => text.unreadable.into(),
             DocumentProblem::TooLarge => self.too_large(),
-            DocumentProblem::TooManyPages => match self {
-                Self::Ar => format!("الملف يتجاوز الحد الأقصى البالغ {MAX_PAGES} صفحة."),
-                Self::En => format!("The file exceeds the {MAX_PAGES}-page limit."),
+            DocumentProblem::TooManyPages(max_pages) => match self {
+                Self::Ar => format!("الملف يتجاوز الحد الأقصى البالغ {max_pages} صفحة."),
+                Self::En => format!("The file exceeds the {max_pages}-page limit."),
             },
         }
     }
 
-    pub fn ocr_limits(self) -> String {
+    pub fn ocr_engine(self, engine: Engine) -> &'static str {
+        let text = &self.text().ocr;
+        match engine {
+            Engine::Drive => text.drive,
+            Engine::Waraqa => text.waraqa,
+        }
+    }
+
+    pub fn ocr_privacy(self, engine: Engine) -> String {
+        let minutes = keep_minutes();
+        match (self, engine) {
+            (Self::Ar, Engine::Drive) => format!(
+                "نرسل الصفحات إلى Google Drive لاستخراج النص ونحذفها منه فورًا بعد ذلك. نحذف ملفك عند انتهاء المهمة، والنتائج بعد {minutes} دقيقة."
+            ),
+            (Self::Ar, Engine::Waraqa) => format!(
+                "تُعالَج الصفحات على خادمنا بنموذج ورقة دون إرسالها إلى طرف ثالث. نحذف ملفك عند انتهاء المهمة، والنتائج بعد {minutes} دقيقة."
+            ),
+            (Self::En, Engine::Drive) => format!(
+                "Pages are sent to Google Drive for OCR and deleted right afterward. We delete your upload when the job ends and results after {minutes} minutes."
+            ),
+            (Self::En, Engine::Waraqa) => format!(
+                "Pages are processed on our server with Waraqa without sending them to a third party. We delete your upload when the job ends and results after {minutes} minutes."
+            ),
+        }
+    }
+
+    /// Engine-neutral retention note for reserved OCR jobs whose engine has not been recorded yet.
+    pub fn ocr_privacy_pending(self) -> String {
+        let minutes = keep_minutes();
         match self {
-            Self::Ar => format!(
-                "ملف PDF أو JPG أو PNG واحد، حتى {} ميغابايت و{MAX_PAGES} صفحة. نتعرّف على اللغة تلقائيًا.",
-                max_megabytes()
-            ),
+            Self::Ar => {
+                format!("نحذف ملفك عند انتهاء المهمة، والنتائج بعد {minutes} دقيقة.")
+            }
             Self::En => format!(
-                "One PDF, JPG or PNG, up to {} MB and {MAX_PAGES} pages. The language is detected automatically.",
-                max_megabytes()
+                "We delete your upload when the job ends and results after {minutes} minutes."
             ),
+        }
+    }
+
+    pub fn ocr_limits(self, engine: Engine) -> String {
+        let megabytes = max_megabytes();
+        let pages = engine.max_pages();
+        match self {
+            Self::Ar => {
+                let note = match engine {
+                    Engine::Drive => "نتعرّف على اللغة تلقائيًا.",
+                    Engine::Waraqa => "مخصّص للعربية ويحافظ على التشكيل.",
+                };
+                format!(
+                    "ملف PDF أو JPG أو PNG واحد، حتى {megabytes} ميغابايت و{pages} صفحة. {note}"
+                )
+            }
+            Self::En => {
+                let note = match engine {
+                    Engine::Drive => "The language is detected automatically.",
+                    Engine::Waraqa => "Built for Arabic and preserves diacritics.",
+                };
+                format!("One PDF, JPG or PNG, up to {megabytes} MB and {pages} pages. {note}")
+            }
         }
     }
 
@@ -479,6 +528,12 @@ pub struct OcrText {
     pub input_formats: &'static str,
     pub output_formats: &'static str,
     pub all_tools: &'static str,
+    pub model: &'static str,
+    pub drive: &'static str,
+    pub waraqa: &'static str,
+    pub choose_model: &'static str,
+    pub model_unavailable: &'static str,
+    pub partial_unavailable: &'static str,
     pub preview_title: &'static str,
     pub file_label: &'static str,
     pub choose_file: &'static str,
@@ -509,7 +564,6 @@ pub struct OcrText {
     pub wrong_file: &'static str,
     pub unreadable: &'static str,
     pub unavailable: &'static str,
-    pub privacy: &'static str,
 }
 
 /// OCR review controls and local preview messages.
@@ -826,10 +880,16 @@ static AR: Text = Text {
             all_blank: "لم نجد نصًا في هذا المستند. يمكنك مراجعة صفحاته.",
         },
         name: "استخراج النص من الصور",
-        description: "حوّل ملفات PDF وصور JPG وPNG إلى نص قابل للتحرير، بأي لغة، ونزّله بصيغ TXT وDOCX وJSON.",
+        description: "حوّل ملفات PDF وصور JPG وPNG إلى نص قابل للتحرير باستخدام Google Drive أو ورقة، ونزّله بصيغ TXT وDOCX وJSON.",
         input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
         all_tools: "كل الأدوات",
+        model: "النموذج",
+        drive: "Google Drive",
+        waraqa: "ورقة",
+        choose_model: "اختر نموذج استخراج النص: Google Drive أو ورقة.",
+        model_unavailable: "النموذج المختار غير متاح مؤقتًا. جرّب النموذج الآخر أو عُد لاحقًا.",
+        partial_unavailable: "أحد النماذج غير متاح مؤقتًا. يمكنك استخدام النموذج المتاح الآن.",
         preview_title: "النص صفحةً صفحة",
         file_label: "ملف PDF أو صورة",
         choose_file: "اختر ملف PDF أو صورة، أو اسحبه وأفلته هنا",
@@ -859,7 +919,6 @@ static AR: Text = Text {
         wrong_file: "الملف {name} ليس بصيغة PDF أو JPG أو PNG.",
         unreadable: "لم نتمكن من قراءة الملف. تأكد من سلامته وأنه غير محمي بكلمة مرور.",
         unavailable: "أداة استخراج النص غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
-        privacy: "نرسل الصفحات إلى Google Drive لاستخراج النص ونحذفها منه فورًا بعد ذلك. نحذف ملفك عند انتهاء المهمة، والنتائج بعد 30 دقيقة.",
     },
 };
 
@@ -1081,10 +1140,16 @@ static EN: Text = Text {
             all_blank: "No text was found in this document. You can still review its pages.",
         },
         name: "Text recognition (OCR)",
-        description: "Turn PDFs and JPG or PNG images in any language into editable text, with TXT, DOCX and JSON downloads.",
+        description: "Turn PDFs and JPG or PNG images into editable text using Google Drive or Waraqa, with TXT, DOCX and JSON downloads.",
         input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
         all_tools: "All tools",
+        model: "Model",
+        drive: "Google Drive",
+        waraqa: "Waraqa",
+        choose_model: "Choose an OCR model: Google Drive or Waraqa.",
+        model_unavailable: "The selected model is temporarily unavailable. Try the other model or return later.",
+        partial_unavailable: "One model is temporarily unavailable. You can use the available model now.",
         preview_title: "Text by page",
         file_label: "PDF or image file",
         choose_file: "Choose a PDF or image, or drop it here",
@@ -1114,6 +1179,5 @@ static EN: Text = Text {
         wrong_file: "{name} is not a PDF, JPG or PNG file.",
         unreadable: "We could not read this file. Check that it is valid and is not password protected.",
         unavailable: "Text recognition is temporarily unavailable. Please try again later.",
-        privacy: "Pages are sent to Google Drive for OCR and deleted right afterward. We delete your upload when the job ends and results after 30 minutes.",
     },
 };

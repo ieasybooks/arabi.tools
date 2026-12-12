@@ -445,8 +445,10 @@ svg {
   box-shadow: var(--shadow);
 }
 
-/* The page's one privacy line: close under the input card until there is a result, then at the
-   foot of the result (or of a job page's card) instead. */
+/* The page's one privacy line: close under the input card until there is a result from the same
+   engine, then at the foot of the result (or of a job page's card) instead. If the visitor selects
+   another engine whose disclosure differs from the displayed result, the input note reappears while
+   the result keeps its own provenance. */
 .privacy-note {
   display: flex;
   align-items: flex-start;
@@ -467,7 +469,7 @@ svg {
   padding-inline: 0;
 }
 
-[data-workspace]:has(> .workspace-review .result) > .privacy-note {
+[data-workspace]:not([data-privacy-differs]):has(> .workspace-review .result) > .privacy-note {
   display: none;
 }
 
@@ -528,8 +530,64 @@ svg {
   font-size: 0.9375rem;
 }
 
-.upload:has(> .dropzone[data-selected="true"]) > :is(.error, .return-to-job, .upload-progress) {
-  padding-inline-start: 1px;
+.upload:has(> .dropzone[data-selected="true"]) > :is(.error, .return-to-job, .upload-progress, .model-unavailable) {
+  padding-inline: 1px 0;
+}
+
+/* OCR engine picker sits inline beside the chosen file and run button so the selected-file bar
+   stays one row on desktop. */
+.upload > .model-choice,
+.upload > .model-unavailable {
+  padding-inline: 0.25rem;
+}
+
+.upload:has(> .dropzone[data-selected="true"]) > .model-choice {
+  flex: 0 1 auto;
+  padding-inline: 0;
+}
+
+/* Shared model picker: a small label, then native radios, under a note when one model is down. */
+.model-unavailable {
+  flex-basis: 100%;
+  font-size: 0.875rem;
+}
+
+.model-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.model-choice-label {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.model-choice label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-block-size: 2.25rem;
+  font-size: 0.9375rem;
+  cursor: pointer;
+}
+
+.model-choice input {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: 0;
+  accent-color: var(--green);
+}
+
+.model-choice label:has(input:disabled) {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* The drop zone prompts for a file, then becomes one row for the chosen file, like an
@@ -1082,13 +1140,6 @@ progress::-moz-progress-bar {
   padding: 0 var(--dz-pad) 1.25rem;
 }
 
-.diacritize-form fieldset:not(.diacritize-top) {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
 /* Text or Document: plain underline tabs on a line across the panel. */
 .diacritize-top {
   display: flex;
@@ -1238,48 +1289,8 @@ progress::-moz-progress-bar {
   gap: 0.5rem 1rem;
 }
 
-.diacritize-foot > .model-unavailable {
-  flex-basis: 100%;
-  font-size: 0.875rem;
-}
-
 .diacritize-foot > .form-actions {
   margin-inline-start: auto;
-}
-
-/* A small label, then the two names as native radios. */
-.diacritize-models {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 1rem;
-}
-
-.diacritize-models-label {
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.diacritize-models label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-block-size: 2.25rem;
-  font-size: 0.9375rem;
-  cursor: pointer;
-}
-
-.diacritize-models input {
-  flex: none;
-  inline-size: 1rem;
-  block-size: 1rem;
-  margin: 0;
-  accent-color: var(--green);
-}
-
-.diacritize-models label:has(input:disabled) {
-  opacity: 0.5;
-  cursor: default;
 }
 
 /* The output panel: tinted, its text starting level with the input's under the tabs. The band

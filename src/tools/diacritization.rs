@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::queue::{Progress, Queue, Rejection, Slots, Upload};
-use pool::{Engine, EnginePool};
+use pool::{DiacritizationPool, Engine};
 use text::TextChunks;
 
 pub use super::{KEEP_FINISHED, MAX_UPLOAD_BYTES};
@@ -28,7 +28,7 @@ pub const EXTENSIONS: [&str; 2] = ["txt", "docx"];
 #[derive(Clone)]
 pub struct Diacritization {
     pub queue: Queue<Document>,
-    engines: Arc<OnceLock<Arc<EnginePool>>>,
+    engines: Arc<OnceLock<Arc<DiacritizationPool>>>,
     initialization: Arc<Semaphore>,
     validation: Arc<Semaphore>,
 }
@@ -154,7 +154,7 @@ pub enum SubmitError {
 impl Diacritization {
     pub fn unavailable(slots: &Slots) -> Self {
         Self {
-            queue: Queue::new(super::limits(), slots),
+            queue: Queue::new(super::limits(), slots).with_tool("diacritization"),
             engines: Arc::default(),
             initialization: Arc::new(Semaphore::new(1)),
             validation: Arc::new(Semaphore::new(1)),
@@ -178,7 +178,7 @@ impl Diacritization {
                 engines.get().is_none(),
                 "diacritization was already initialized"
             );
-            let pool = EnginePool::load(cache_dir, runtime_path, super::limits().running)?;
+            let pool = pool::load(cache_dir, runtime_path.as_deref(), super::limits().running)?;
             engines
                 .set(Arc::new(pool))
                 .map_err(|_| anyhow::anyhow!("diacritization was already initialized"))
@@ -239,23 +239,25 @@ impl Diacritization {
         input: Input,
     ) -> Result<(), Rejection> {
         let pool = self.engines.get().cloned().ok_or(Rejection::Closed)?;
-        reservation.submit_cancellable(move |progress, cancellation| async move {
-            let permit = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(tashkeel::Error::Cancelled.into()),
-                permit = pool.permits.clone().acquire_owned() => permit?,
-            };
-            // Never race this await against cancellation. Native work must finish before
-            // the future returns and the queue releases its running slot.
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                check_cancelled(&cancellation)?;
-                let mut engine = pool.borrow(model)?;
-                check_cancelled(&cancellation)?;
-                process(input, model, engine.engine(), &progress, &cancellation)
-            })
-            .await?
-        })
+        let engine = match model {
+            Model::Shakkelha => "shakkelha",
+            Model::Catt => "catt",
+        };
+        reservation.with_engine(engine).submit_cancellable(
+            move |progress, cancellation| async move {
+                let token = cancellation.clone();
+                pool.run_cancellable(
+                    model,
+                    cancellation,
+                    || tashkeel::Error::Cancelled.into(),
+                    move |engine| {
+                        check_cancelled(&token)?;
+                        process(input, model, engine.as_mut(), &progress, &token)
+                    },
+                )
+                .await
+            },
+        )
     }
 }
 

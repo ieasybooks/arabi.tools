@@ -6,6 +6,10 @@
   app.mount('[data-workspace="transcript"], [data-workspace="ocr"]', root => {
     const form = root.querySelector('#upload-form');
     const input = form.elements.file;
+    const models = [...form.querySelectorAll('[name=model]')];
+    const unavailable = new Set(models.filter(radio => radio.disabled));
+    const hint = form.querySelector('.dropzone-hint');
+    const privacy = root.querySelector(':scope > .privacy-note > span');
     const button = form.querySelector('[type=submit]');
     const progress = form.querySelector('.upload-progress');
     const bar = progress.querySelector('progress');
@@ -16,10 +20,30 @@
     const back = form.querySelector('.return-to-job');
     const lifetime = new AbortController();
     const attemptKey = `${form.dataset.tool}:attempt`;
+    const modelKey = `${form.dataset.tool}:model`;
     let attempt = app.stored(attemptKey);
     // Only a page being left stores its attempt. A tab opened from this page
     // cannot inherit the identity of its still-active upload.
     app.store(attemptKey, null);
+    const selectedModel = () => models.find(radio => radio.checked && !unavailable.has(radio));
+    const syncPrivacyVisibility = () => {
+      const selectedPrivacy = selectedModel()?.dataset.privacy;
+      const resultPrivacy = root.querySelector(':scope > .workspace-review .result .privacy-note > span')?.textContent;
+      root.toggleAttribute('data-privacy-differs', Boolean(selectedPrivacy && resultPrivacy && selectedPrivacy !== resultPrivacy));
+    };
+    const syncModel = () => {
+      const selected = selectedModel();
+      if (!selected) return;
+      if (hint && selected.dataset.limits) hint.textContent = selected.dataset.limits;
+      if (privacy && selected.dataset.privacy) privacy.textContent = selected.dataset.privacy;
+      syncPrivacyVisibility();
+    };
+    if (models.length) {
+      const storedModel = app.stored(modelKey);
+      const match = models.find(radio => radio.value === storedModel && !radio.disabled);
+      if (match) match.checked = true;
+      syncModel();
+    }
     let state = { phase: 'idle', job: null };
     let generation = 0;
     let request;
@@ -68,6 +92,7 @@
       state = { ...state, phase };
       root.dataset.phase = phase;
       input.disabled = locked();
+      for (const radio of models) radio.disabled = locked() || unavailable.has(radio);
       // Keep the user's Submit button focusable throughout the operation.
       button.setAttribute('aria-disabled', String(locked()));
       updateFile();
@@ -79,11 +104,21 @@
       percentLabel.textContent = percent === undefined ? '' : new Intl.NumberFormat(document.documentElement.lang, { style: 'percent' }).format(percent / 100);
       if (phase !== 'processing') detail.textContent = '';
     };
+    for (const radio of models) {
+      radio.addEventListener('change', () => {
+        resultIsCurrent = false;
+        fold();
+        clearError();
+        syncModel();
+        app.store(modelKey, radio.value);
+      }, { signal: lifetime.signal });
+    }
     const observer = app.observeWorkspace(root, (phase, message, result, update) => {
       if (phase === 'completed' && result) {
         resultIsCurrent = true; // The input stays locked while a job runs, so it is the file sent.
         foldInView();
       }
+      syncPrivacyVisibility();
       if (['completed', 'failed', 'missing'].includes(phase)) {
         uncertainUpload = false;
         clearTimeout(recoveryTimer);
@@ -161,6 +196,12 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (locked()) return;
+      const model = models.length ? selectedModel() : null;
+      if (models.length && !model) {
+        transition('invalid');
+        showError(form.dataset.modelUnavailable || form.dataset.failed);
+        return;
+      }
       const problem = app.fileProblem(form);
       if (problem) { transition('invalid'); showError(problem, null, true); return; }
       const file = input.files[0];
@@ -171,14 +212,18 @@
       observer.begin();
       state = { phase: 'idle', job: null };
       clearError();
+      if (model) app.store(modelKey, model.value);
       transition('reserving', form.dataset.reserving);
       try {
         attempt ??= app.randomId();
-        const reservation = await post(form.dataset.reserve, new URLSearchParams({ attempt }), false, run);
+        const reserveBody = new URLSearchParams({ attempt });
+        if (model) reserveBody.set('model', model.value);
+        const reservation = await post(form.dataset.reserve, reserveBody, false, run);
         if (!current(run)) return;
         state.job = reservation;
         observer.reserve(reservation);
         const body = new FormData();
+        if (model) body.append('model', model.value);
         body.append('file', file);
         transition('uploading', form.dataset.uploading, 0);
         const reply = await post(reservation.upload, body, true, run);
