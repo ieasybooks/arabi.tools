@@ -107,7 +107,8 @@ pub enum Status<R> {
     Reserved,
     /// Waiting for a running slot.
     Waiting {
-        /// 1 for the next job to run in its queue.
+        /// 1-based position in the queue's waiting line; eligible uncapped engines may start
+        /// ahead of jobs waiting for a capped engine.
         position: usize,
     },
     /// Running.
@@ -289,7 +290,8 @@ struct State<R> {
     engine_limits: HashMap<&'static str, usize>,
     running_by_engine: HashMap<String, usize>,
     jobs: HashMap<JobId, Job<R>>,
-    /// Waiting jobs with their turns, next to run first. Jobs start in exactly this order.
+    /// Waiting jobs with their turns, oldest first. The first eligible job under `engine_limits`
+    /// starts next.
     waiting: VecDeque<(u64, JobId)>,
     /// How many running slots this queue takes. Shutdown waits for it to reach zero.
     running: watch::Sender<usize>,
