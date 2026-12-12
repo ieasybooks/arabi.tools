@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/ieasybooks/arabi.tools/compare/v0.9.0...v0.10.0) (2026-12-12)
+
+
+### Features
+
+* **ocr:** add Waraqa v1 local OCR model with 25-page limit ([#34](https://github.com/ieasybooks/arabi.tools/issues/34)) ([e1f587c](https://github.com/ieasybooks/arabi.tools/commit/e1f587cabfeb397697d3c53e307c911c45a20168))
+
 ## [0.9.0](https://github.com/ieasybooks/arabi.tools/compare/v0.8.0...v0.9.0) (2026-10-29)
 
 
