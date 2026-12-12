@@ -888,8 +888,11 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
     );
 
     let job_html = app.client.get(app.url(job)).send().await?.text().await?;
-    assert!(job_html.contains("data-model=\"ورقة\"") && job_html.contains("بنموذج ورقة"));
-    assert!(!job_html.contains("Google Drive"));
+    let job_body = job_html
+        .split_once("<body")
+        .map_or(job_html.as_str(), |(_, body)| body);
+    assert!(job_body.contains("data-model=\"ورقة\"") && job_body.contains("بنموذج ورقة"));
+    assert!(!job_body.contains("Google Drive"));
     let parsed: Value = app
         .client
         .get(app.url(&format!("{job}/document.json")))

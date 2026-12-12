@@ -63,6 +63,7 @@ COPY --from=models /models/waraqa/ ./models/waraqa/
 COPY --from=models /models/waraqa-licenses/ /usr/share/doc/waraqa/
 USER arlang
 ENV HOST=0.0.0.0 PORT=3000 TMPDIR=/tmp
+ENV MALLOC_MMAP_THRESHOLD_=131072 MALLOC_ARENA_MAX=2
 ENV TASHKEEL_MODEL_CACHE=/app/models WARAQA_MODEL_CACHE=/app/models ORT_DYLIB_PATH=/app/libonnxruntime.so
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \

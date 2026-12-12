@@ -4362,7 +4362,8 @@ dependencies = [
 [[package]]
 name = "waraqa"
 version = "0.1.0"
-source = "git+https://github.com/ieasybooks/waraqa-rs?branch=feat%2Finitial-waraqa-rs#fcbed1cea4cd6bbc48d8c34ab45c7dc89e5b65ba"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "031b1566f215001e4d633d356406046440b1d08ca69951c99328732eb5b4ee6a"
 dependencies = [
  "image",
  "ort",

@@ -116,7 +116,7 @@ impl Transcription {
             });
         }
         Ok(Self {
-            queue: Queue::new(limits(), slots),
+            queue: Queue::new(limits(), slots).with_tool("transcription"),
             languages: configured.into(),
         })
     }
@@ -147,35 +147,37 @@ impl Language {
         let transcriber = Arc::clone(&self.transcriber);
         let language = self.code.clone();
         let max_duration = self.max_duration;
-        upload.submit(move |progress| async move {
-            let tracker = Mutex::new(Tracker::default());
-            let (limit_exceeded, mut exceeded) = watch::channel(false);
-            let report = |event: TranscribeEvent| {
-                if exceeds_duration_limit(&event, max_duration) {
-                    limit_exceeded.send_replace(true);
-                    return;
-                }
-                let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(percent) = tracker.update(&event) {
-                    progress.set(percent);
-                }
-            };
-            let segments = tokio::select! {
-                biased;
-                _ = exceeded.wait_for(|exceeded| *exceeded) => {
-                    bail!("decoded audio exceeds the {max_duration:?} duration limit");
-                }
-                result = transcriber.transcribe(&audio, &report) => result,
-            };
-            // A final decoded event can arrive in the same poll as transcription completes.
-            ensure!(
-                !*exceeded.borrow(),
-                "decoded audio exceeds the {max_duration:?} duration limit"
-            );
-            let segments = segments?;
-            drop(audio);
-            render(name, language, &segments)
-        })
+        upload
+            .with_engine(self.code.as_str())
+            .submit(move |progress| async move {
+                let tracker = Mutex::new(Tracker::default());
+                let (limit_exceeded, mut exceeded) = watch::channel(false);
+                let report = |event: TranscribeEvent| {
+                    if exceeds_duration_limit(&event, max_duration) {
+                        limit_exceeded.send_replace(true);
+                        return;
+                    }
+                    let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(percent) = tracker.update(&event) {
+                        progress.set(percent);
+                    }
+                };
+                let segments = tokio::select! {
+                    biased;
+                    _ = exceeded.wait_for(|exceeded| *exceeded) => {
+                        bail!("decoded audio exceeds the {max_duration:?} duration limit");
+                    }
+                    result = transcriber.transcribe(&audio, &report) => result,
+                };
+                // A final decoded event can arrive in the same poll as transcription completes.
+                ensure!(
+                    !*exceeded.borrow(),
+                    "decoded audio exceeds the {max_duration:?} duration limit"
+                );
+                let segments = segments?;
+                drop(audio);
+                render(name, language, &segments)
+            })
     }
 }
 

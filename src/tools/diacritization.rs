@@ -154,7 +154,7 @@ pub enum SubmitError {
 impl Diacritization {
     pub fn unavailable(slots: &Slots) -> Self {
         Self {
-            queue: Queue::new(super::limits(), slots),
+            queue: Queue::new(super::limits(), slots).with_tool("diacritization"),
             engines: Arc::default(),
             initialization: Arc::new(Semaphore::new(1)),
             validation: Arc::new(Semaphore::new(1)),
@@ -239,19 +239,25 @@ impl Diacritization {
         input: Input,
     ) -> Result<(), Rejection> {
         let pool = self.engines.get().cloned().ok_or(Rejection::Closed)?;
-        reservation.submit_cancellable(move |progress, cancellation| async move {
-            let token = cancellation.clone();
-            pool.run_cancellable(
-                model,
-                cancellation,
-                || tashkeel::Error::Cancelled.into(),
-                move |engine| {
-                    check_cancelled(&token)?;
-                    process(input, model, engine.as_mut(), &progress, &token)
-                },
-            )
-            .await
-        })
+        let engine = match model {
+            Model::Shakkelha => "shakkelha",
+            Model::Catt => "catt",
+        };
+        reservation.with_engine(engine).submit_cancellable(
+            move |progress, cancellation| async move {
+                let token = cancellation.clone();
+                pool.run_cancellable(
+                    model,
+                    cancellation,
+                    || tashkeel::Error::Cancelled.into(),
+                    move |engine| {
+                        check_cancelled(&token)?;
+                        process(input, model, engine.as_mut(), &progress, &token)
+                    },
+                )
+                .await
+            },
+        )
     }
 }
 

@@ -24,7 +24,7 @@ pub const EXTENSIONS: [&str; 4] = ["pdf", "jpg", "jpeg", "png"];
 const MAX_DRIVE_PAGES: usize = 1_000;
 const MAX_WARAQA_PAGES: usize = 25;
 /// Maximum concurrent local Waraqa engines so CPU and memory remain bounded under load.
-const MAX_WARAQA_ENGINES: usize = 2;
+const MAX_WARAQA_ENGINES: usize = 1;
 /// PDF rasterization DPI matching Waraqa's training and reference pipeline.
 const WARAQA_PDF_DPI: f64 = 200.0;
 /// Maximum rendered page side in pixels for Waraqa PDF pages.
@@ -141,7 +141,7 @@ impl Ocr {
     /// shared `slots`.
     pub fn unavailable(slots: &Slots) -> Self {
         Self {
-            queue: Queue::new(super::limits(), slots),
+            queue: Queue::new(super::limits(), slots).with_tool("ocr"),
             recognizer: Arc::default(),
             waraqa: Arc::default(),
             waraqa_init: Arc::new(Semaphore::new(1)),
@@ -311,44 +311,46 @@ impl Ocr {
         };
         let library = self.pdfium_library.clone();
         let max_pages = Engine::Drive.max_pages();
-        reservation.submit_cancellable(move |progress, cancellation| async move {
-            let mut builder = Tahweel::builder(recognizer)
-                .output(OutputWriter::new().formats([]))
-                .cancellation_token(cancellation.clone());
-            if let Some(library) = library {
-                builder = builder.pdfium_library(library);
-            }
-            let pipeline = builder.build();
-            let tracker = Mutex::new(PageProgress::default());
-            let report = |event| {
-                let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
-                if tracker.update(&event) {
-                    if tracker.total > max_pages {
-                        cancellation.cancel();
-                    }
-                    progress.pages(tracker.done, tracker.total);
+        reservation
+            .with_engine(Engine::Drive.as_str())
+            .submit_cancellable(move |progress, cancellation| async move {
+                let mut builder = Tahweel::builder(recognizer)
+                    .output(OutputWriter::new().formats([]))
+                    .cancellation_token(cancellation.clone());
+                if let Some(library) = library {
+                    builder = builder.pdfium_library(library);
                 }
-            };
-            // Keep awaiting after cancellation: active pages must export and delete their
-            // Drive documents before the directory and the running slot are released.
-            let result = pipeline
-                .run([Input::from(upload.path.clone())], &report)
-                .await;
-            drop(upload.directory);
-            let result = result?;
-            ensure!(
-                !result.cancelled && result.failures() == 0,
-                "OCR did not finish"
-            );
-            let mut documents = result.documents.into_iter();
-            let document = documents.next().context("OCR returned no document")?;
-            ensure!(documents.next().is_none(), "expected exactly one document");
-            let DocumentStatus::Converted { pages, .. } = document.status else {
-                bail!("OCR did not return pages");
-            };
-            ensure!(pages.len() <= max_pages, "OCR exceeded the page limit");
-            tokio::task::spawn_blocking(move || render(name, Engine::Drive, pages)).await?
-        })
+                let pipeline = builder.build();
+                let tracker = Mutex::new(PageProgress::default());
+                let report = |event| {
+                    let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
+                    if tracker.update(&event) {
+                        if tracker.total > max_pages {
+                            cancellation.cancel();
+                        }
+                        progress.pages(tracker.done, tracker.total);
+                    }
+                };
+                // Keep awaiting after cancellation: active pages must export and delete their
+                // Drive documents before the directory and the running slot are released.
+                let result = pipeline
+                    .run([Input::from(upload.path.clone())], &report)
+                    .await;
+                drop(upload.directory);
+                let result = result?;
+                ensure!(
+                    !result.cancelled && result.failures() == 0,
+                    "OCR did not finish"
+                );
+                let mut documents = result.documents.into_iter();
+                let document = documents.next().context("OCR returned no document")?;
+                ensure!(documents.next().is_none(), "expected exactly one document");
+                let DocumentStatus::Converted { pages, .. } = document.status else {
+                    bail!("OCR did not return pages");
+                };
+                ensure!(pages.len() <= max_pages, "OCR exceeded the page limit");
+                tokio::task::spawn_blocking(move || render(name, Engine::Drive, pages)).await?
+            })
     }
 
     fn submit_waraqa(
@@ -361,27 +363,29 @@ impl Ocr {
             return Err(Rejection::Closed);
         };
         let library = self.pdfium_library.clone();
-        reservation.submit_cancellable(move |progress, cancellation| async move {
-            pool.run_cancellable(
-                (),
-                cancellation.clone(),
-                || anyhow::anyhow!("OCR cancelled"),
-                move |engine| {
-                    let pages = recognize_waraqa(
-                        engine,
-                        &upload.path,
-                        library.as_deref(),
-                        &progress,
-                        &cancellation,
-                    );
-                    drop(upload.directory);
-                    let pages = pages?;
-                    check_cancelled(&cancellation)?;
-                    render(name, Engine::Waraqa, pages)
-                },
-            )
-            .await
-        })
+        reservation
+            .with_engine(Engine::Waraqa.as_str())
+            .submit_cancellable(move |progress, cancellation| async move {
+                pool.run_cancellable(
+                    (),
+                    cancellation.clone(),
+                    || anyhow::anyhow!("OCR cancelled"),
+                    move |engine| {
+                        let pages = recognize_waraqa(
+                            engine,
+                            &upload.path,
+                            library.as_deref(),
+                            &progress,
+                            &cancellation,
+                        );
+                        drop(upload.directory);
+                        let pages = pages?;
+                        check_cancelled(&cancellation)?;
+                        render(name, Engine::Waraqa, pages)
+                    },
+                )
+                .await
+            })
     }
 }
 

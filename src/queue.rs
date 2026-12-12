@@ -281,6 +281,7 @@ impl<R> Clone for Queue<R> {
 }
 
 struct State<R> {
+    tool: &'static str,
     limits: Limits,
     jobs: HashMap<JobId, Job<R>>,
     /// Waiting jobs with their turns, next to run first. Jobs start in exactly this order.
@@ -295,6 +296,8 @@ struct Job<R> {
     client: Option<IpAddr>,
     /// The attempt that reserved the job, if the browser named one.
     attempt: Option<Attempt>,
+    /// Optional per-job engine, model, or language label for operational logs.
+    engine: Option<String>,
     status: watch::Sender<Status<R>>,
     /// Kept with the job so tools can translate known error types without displaying
     /// raw diagnostics. Removed along with the finished job.
@@ -317,6 +320,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
     /// A queue running its jobs in the shared `slots`.
     pub fn new(limits: Limits, slots: &Slots) -> Self {
         let state = Arc::new(Mutex::new(State {
+            tool: "unknown",
             limits,
             jobs: HashMap::new(),
             waiting: VecDeque::new(),
@@ -329,6 +333,13 @@ impl<R: Send + Sync + 'static> Queue<R> {
             state,
             slots: slots.clone(),
         }
+    }
+
+    /// Labels lifecycle logs emitted by this queue with its tool name (e.g. `"ocr"`).
+    #[must_use]
+    pub fn with_tool(self, tool: &'static str) -> Self {
+        self.lock().tool = tool;
+        self
     }
 
     /// Whether `client` could reserve a job right now. Its unused reservation does not count:
@@ -360,6 +371,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
                 failure: None,
                 client,
                 attempt,
+                engine: None,
                 status: watch::Sender::new(Status::Reserved),
                 watchers: 0,
                 uploading: false,
@@ -388,6 +400,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
         Ok(Upload {
             queue: self.clone(),
             id: id.clone(),
+            engine: None,
             submitted: false,
         })
     }
@@ -549,6 +562,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
     fn submit<W, F>(
         &self,
         id: &JobId,
+        engine: Option<String>,
         cancellation: Option<CancellationToken>,
         work: W,
     ) -> Result<(), Rejection>
@@ -568,6 +582,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
                     return Err(Rejection::NoReservation);
                 }
                 job.uploading = false;
+                job.engine = engine;
                 job.status_since = Instant::now();
                 job.unwatched_since = Instant::now();
                 let status = job.status.subscribe();
@@ -683,6 +698,7 @@ impl<R> State<R> {
         };
         if let Some(job) = self.jobs.get_mut(&id) {
             let waited = job.status_since.elapsed();
+            let engine = job.engine.as_deref().unwrap_or("-");
             job.status.send_replace(Status::Running {
                 percent: 0,
                 pages: None,
@@ -691,6 +707,8 @@ impl<R> State<R> {
             job.has_slot = true;
             self.running.send_modify(|running| *running += 1);
             tracing::info!(
+                tool = self.tool,
+                engine,
                 job = %id,
                 waited_secs = waited.as_secs(),
                 running = *self.running.borrow(),
@@ -711,7 +729,14 @@ impl<R> State<R> {
         if matches!(*job.status.borrow(), Status::Running { .. }) {
             // The work stopped without an outcome: it panicked.
             let ran_secs = job.status_since.elapsed().as_secs();
-            tracing::error!(job = %id, ran_secs, "stopped without a result");
+            let engine = job.engine.as_deref().unwrap_or("-");
+            tracing::error!(
+                tool = self.tool,
+                engine,
+                job = %id,
+                ran_secs,
+                "stopped without a result"
+            );
             job.status.send_replace(Status::Failed);
             job.status_since = Instant::now();
         }
@@ -727,13 +752,20 @@ impl<R> State<R> {
             return;
         };
         let ran_secs = job.status_since.elapsed().as_secs();
+        let engine = job.engine.as_deref().unwrap_or("-");
         let status = match outcome {
             Ok(result) => {
-                tracing::info!(job = %id, ran_secs, "done");
+                tracing::info!(tool = self.tool, engine, job = %id, ran_secs, "done");
                 Status::Done(Arc::new(result))
             }
             Err(error) => {
-                tracing::warn!(job = %id, ran_secs, "failed: {error:#}");
+                tracing::warn!(
+                    tool = self.tool,
+                    engine,
+                    job = %id,
+                    ran_secs,
+                    "failed: {error:#}"
+                );
                 job.failure = Some(Arc::new(error));
                 Status::Failed
             }
@@ -752,7 +784,10 @@ impl<R> State<R> {
         else {
             return;
         };
+        let engine = job.engine.as_deref().unwrap_or("-");
         tracing::info!(
+            tool = self.tool,
+            engine,
             job = %id,
             in_status_secs = job.status_since.elapsed().as_secs(),
             was_running = matches!(*job.status.borrow(), Status::Running { .. }),
@@ -785,12 +820,20 @@ impl<R> State<R> {
 pub struct Upload<R: Send + Sync + 'static> {
     queue: Queue<R>,
     id: JobId,
+    engine: Option<String>,
     submitted: bool,
 }
 
 impl<R: Send + Sync + 'static> Upload<R> {
     pub fn id(&self) -> &JobId {
         &self.id
+    }
+
+    /// Labels this job's lifecycle logs with its selected engine, model, or language.
+    #[must_use]
+    pub fn with_engine(mut self, engine: impl Into<String>) -> Self {
+        self.engine = Some(engine.into());
+        self
     }
 
     /// Queues the job to run `work`, which reports progress through the given handle and
@@ -800,7 +843,8 @@ impl<R: Send + Sync + 'static> Upload<R> {
         W: FnOnce(Progress<R>) -> F + Send + 'static,
         F: Future<Output = anyhow::Result<R>> + Send,
     {
-        self.queue.submit(&self.id, None, work)?;
+        self.queue
+            .submit(&self.id, self.engine.take(), None, work)?;
         self.submitted = true;
         Ok(())
     }
@@ -813,10 +857,12 @@ impl<R: Send + Sync + 'static> Upload<R> {
         F: Future<Output = anyhow::Result<R>> + Send,
     {
         let token = CancellationToken::new();
-        self.queue
-            .submit(&self.id, Some(token.clone()), move |progress| {
-                work(progress, token)
-            })?;
+        self.queue.submit(
+            &self.id,
+            self.engine.take(),
+            Some(token.clone()),
+            move |progress| work(progress, token),
+        )?;
         self.submitted = true;
         Ok(())
     }
@@ -1542,6 +1588,28 @@ mod tests {
         assert_eq!(status(&queue, &next), "Running { percent: 0, pages: None }");
         assert!(queue.result(&id).is_none());
         queue.reserve(client(1), None).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn labels_queue_tool_and_job_engine_for_logging() {
+        let queue = queue().with_tool("ocr");
+        let id = queue.reserve(client(1), None).unwrap();
+        let (finish, finished) = oneshot::channel::<Outcome>();
+        queue
+            .begin_upload(&id)
+            .unwrap()
+            .with_engine("waraqa")
+            .submit(|_progress| async move { finished.await.unwrap() })
+            .unwrap();
+        settle().await;
+        {
+            let state = queue.lock();
+            assert_eq!(state.tool, "ocr");
+            assert_eq!(state.jobs[&id].engine.as_deref(), Some("waraqa"));
+        }
+        finish.send(Ok("done")).unwrap();
+        settle().await;
+        assert_eq!(status(&queue, &id), "Done(\"done\")");
     }
 
     #[test]

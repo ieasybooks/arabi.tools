@@ -30,7 +30,7 @@ tokio-util = { version = "0.7.20", features = ["io", "rt"] }
 topcoat = { version = "0.10.0", features = ["multipart"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-waraqa = { git = "https://github.com/ieasybooks/waraqa-rs", branch = "feat/initial-waraqa-rs", default-features = false }
+waraqa = { version = "=0.1.0", default-features = false }
 
 [dev-dependencies]
 aws-lc-rs = "1.18.2"
