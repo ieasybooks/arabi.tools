@@ -5,10 +5,12 @@
 //! room before it uploads anything. The upload then fills the reservation ([`Upload::submit`])
 //! and the job joins the line of waiting jobs.
 //!
-//! Queues share running slots ([`Slots`]). When one is free, the job that has waited longest
-//! in any queue starts, unless its queue already runs as many jobs as its own limit allows.
-//! Within a queue, jobs start from the front of its line, so the order pages show is the
-//! order jobs run in.
+//! Queues share running slots ([`Slots`]). When one is free, the eligible job that has waited
+//! longest in any queue starts, unless its queue already runs as many jobs as its own limit
+//! allows or its engine label has reached a configured [`Queue::with_engine_limit`] cap.
+//! Within a queue, waiting positions reflect overall submission order; eligible jobs for
+//! uncapped engines may start ahead of jobs waiting for a capped engine, while jobs sharing an
+//! engine start in FIFO order.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -367,6 +369,17 @@ impl<R: Send + Sync + 'static> Queue<R> {
         client: Option<IpAddr>,
         attempt: Option<Attempt>,
     ) -> Result<JobId, Rejection> {
+        self.reserve_with_engine(client, attempt, None)
+    }
+
+    /// Reserves a job for `client` with an optional pre-selected `engine` label so recovery pages
+    /// know the chosen engine before the upload finishes.
+    pub fn reserve_with_engine(
+        &self,
+        client: Option<IpAddr>,
+        attempt: Option<Attempt>,
+        engine: Option<&str>,
+    ) -> Result<JobId, Rejection> {
         let lost = |job: &Job<R>| {
             job.client == client
                 && attempt.is_some()
@@ -383,7 +396,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
                 failure: None,
                 client,
                 attempt,
-                engine: None,
+                engine: engine.map(str::to_owned),
                 status: watch::Sender::new(Status::Reserved),
                 watchers: 0,
                 uploading: false,
@@ -412,7 +425,7 @@ impl<R: Send + Sync + 'static> Queue<R> {
         Ok(Upload {
             queue: self.clone(),
             id: id.clone(),
-            engine: None,
+            engine: job.engine.clone(),
             submitted: false,
         })
     }
@@ -875,6 +888,11 @@ pub struct Upload<R: Send + Sync + 'static> {
 impl<R: Send + Sync + 'static> Upload<R> {
     pub fn id(&self) -> &JobId {
         &self.id
+    }
+
+    /// The engine label recorded on the reservation, if any.
+    pub fn engine(&self) -> Option<&str> {
+        self.engine.as_deref()
     }
 
     /// Labels this job's lifecycle logs with its selected engine, model, or language.

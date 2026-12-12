@@ -832,6 +832,87 @@ async fn partial_ocr_availability_disables_missing_model_and_rejects_bad_choices
 }
 
 #[tokio::test]
+async fn reserved_ocr_job_pages_match_reserved_engine_and_never_guess_unrecorded_engine()
+-> anyhow::Result<()> {
+    let drive = drive::Drive::start(Duration::ZERO).await;
+    let app =
+        support::TestApp::start_with_ocr(support::Setup::default(), ocr(&drive).await?).await?;
+
+    // Reserving without a model must render an engine-neutral retention line, never Google Drive.
+    let unlabelled: Value = app
+        .client
+        .post(app.url("/ocr/jobs"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let next = unlabelled["next"].as_str().context("next URL")?;
+    let html = app.client.get(app.url(next)).send().await?.text().await?;
+    let body = html.split_once("<body").map_or(html.as_str(), |(_, b)| b);
+    assert!(body.contains("privacy-note") && body.contains("30"));
+    assert!(!body.contains("Google Drive") && !body.contains("ورقة"));
+    app.client
+        .post(app.url(unlabelled["recover"].as_str().unwrap()))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    // Invalid and unavailable models are rejected at reservation before upload starts.
+    let invalid = app
+        .client
+        .post(app.url("/ocr/jobs"))
+        .form(&[("model", "unknown")])
+        .send()
+        .await?;
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let unavailable = app
+        .client
+        .post(app.url("/ocr/jobs"))
+        .form(&[("model", "waraqa")])
+        .send()
+        .await?;
+    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // Reserving with model=drive discloses Google Drive right away and rejects a mismatched upload.
+    let reserved: Value = app
+        .client
+        .post(app.url("/ocr/jobs"))
+        .form(&[("model", "drive")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let reserved_html = app
+        .client
+        .get(app.url(reserved["next"].as_str().unwrap()))
+        .send()
+        .await?
+        .text()
+        .await?;
+    let reserved_body = reserved_html
+        .split_once("<body")
+        .map_or(reserved_html.as_str(), |(_, b)| b);
+    assert!(reserved_body.contains("Google Drive"));
+
+    let mismatch = app
+        .client
+        .post(app.url(reserved["upload"].as_str().unwrap()))
+        .multipart(multipart::Form::new().text("model", "waraqa").part(
+            "file",
+            multipart::Part::bytes(drive::png()).file_name("p.png"),
+        ))
+        .send()
+        .await?;
+    assert_eq!(mismatch.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    drive.assert_clean();
+    app.stop().await
+}
+
+#[tokio::test]
 #[ignore = "requires verified Waraqa & Tashkeel model caches, PDFium, and native ONNX Runtime"]
 async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25_page_cap()
 -> anyhow::Result<()> {
@@ -861,6 +942,8 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
     assert!(page_ar.contains("id=\"upload-form\"") && page_ar.contains("25 صفحة"));
     let waraqa_radio = radio_tag(&page_ar, "waraqa");
     assert!(waraqa_radio.contains("checked") && !waraqa_radio.contains("disabled"));
+
+    assert_waraqa_recovery_privacy(&app).await?;
 
     let arabic_png = include_bytes!("fixtures/arabic_ocr.png").to_vec();
     let reply: Value =
@@ -929,6 +1012,35 @@ async fn real_waraqa_ocr_shares_onnx_runtime_with_diacritization_and_enforces_25
     assert_waraqa_image_bounds_and_exif(&app, &arabic_png).await?;
     assert_diacritization_runs(&app).await?;
     app.stop().await
+}
+
+async fn assert_waraqa_recovery_privacy(app: &support::TestApp) -> anyhow::Result<()> {
+    let reserved: Value = app
+        .client
+        .post(app.url("/ocr/jobs"))
+        .form(&[("model", "waraqa")])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let recovery_html = app
+        .client
+        .get(app.url(reserved["next"].as_str().unwrap()))
+        .send()
+        .await?
+        .text()
+        .await?;
+    let recovery_body = recovery_html
+        .split_once("<body")
+        .map_or(recovery_html.as_str(), |(_, b)| b);
+    assert!(recovery_body.contains("بنموذج ورقة") && !recovery_body.contains("Google Drive"));
+    app.client
+        .post(app.url(reserved["recover"].as_str().unwrap()))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
 }
 
 async fn assert_waraqa_image_bounds_and_exif(

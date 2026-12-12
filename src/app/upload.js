@@ -216,7 +216,9 @@
       transition('reserving', form.dataset.reserving);
       try {
         attempt ??= app.randomId();
-        const reservation = await post(form.dataset.reserve, new URLSearchParams({ attempt }), false, run);
+        const reserveBody = new URLSearchParams({ attempt });
+        if (model) reserveBody.set('model', model.value);
+        const reservation = await post(form.dataset.reserve, reserveBody, false, run);
         if (!current(run)) return;
         state.job = reservation;
         observer.reserve(reservation);

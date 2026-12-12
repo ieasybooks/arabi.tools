@@ -109,7 +109,36 @@ for (const locale of [
 
     const arabicPng = await readFile(new URL("../fixtures/arabic_ocr.png", import.meta.url));
     await file.setInputFiles({ name: "arabic_ocr.png", mimeType: "image/png", buffer: arabicPng });
+
+    // Hold the first Waraqa upload after reservation so we can verify its recovery page shows
+    // Waraqa's local disclosure immediately and never temporarily discloses Google Drive.
+    let markHeld;
+    let releaseUpload;
+    const uploadHeld = new Promise((resolve) => { markHeld = resolve; });
+    const heldUpload = new Promise((resolve) => { releaseUpload = resolve; });
+    await page.route("**/ocr/jobs/*/document", async (route) => {
+      markHeld();
+      await heldUpload;
+      await route.continue();
+    }, { times: 1 });
     await page.getByRole("button", { name: locale.submit, exact: true }).click();
+    await uploadHeld;
+    const recoveryLink = page.locator(".workspace-recovery");
+    await expect(recoveryLink).toBeVisible();
+    await expect(recoveryLink).toHaveAttribute("href", /\/ocr\/jobs\/[a-f0-9]{32}$/);
+    const recoveryHref = await recoveryLink.getAttribute("href");
+    const recoveryPage = await page.context().newPage();
+    try {
+      await recoveryPage.goto(recoveryHref);
+      const recoveryPrivacy = recoveryPage.locator(".job > .privacy-note");
+      await expect(recoveryPrivacy).toBeVisible();
+      await expect(recoveryPrivacy).toContainText(locale.waraqaPrivacy);
+      await expect(recoveryPrivacy).not.toContainText("Google Drive");
+    } finally {
+      await recoveryPage.close();
+      releaseUpload();
+    }
+
     await expect(page.locator(".submission-status")).toHaveText(locale.done, { timeout: 60_000 });
     await expect(page.locator("#upload-form")).toHaveAttribute("data-collapsed", "");
     const inputPrivacy = page.locator("[data-workspace='ocr'] > .privacy-note");

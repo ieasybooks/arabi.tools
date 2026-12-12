@@ -226,6 +226,19 @@ impl Locale {
         }
     }
 
+    /// Engine-neutral retention note for reserved OCR jobs whose engine has not been recorded yet.
+    pub fn ocr_privacy_pending(self) -> String {
+        let minutes = keep_minutes();
+        match self {
+            Self::Ar => {
+                format!("نحذف ملفك عند انتهاء المهمة، والنتائج بعد {minutes} دقيقة.")
+            }
+            Self::En => format!(
+                "We delete your upload when the job ends and results after {minutes} minutes."
+            ),
+        }
+    }
+
     pub fn ocr_limits(self, engine: Engine) -> String {
         let megabytes = max_megabytes();
         let pages = engine.max_pages();

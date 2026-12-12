@@ -247,12 +247,13 @@ async fn job_status(
                 result(locale: locale, id: id, document: document)
             } else if !embedded {
                 // The job's own page has no input to carry the line before a result.
+                // Never guess an engine before one is recorded on the job.
                 let ocr = app_context::<Ocr>(cx);
-                let engine = ocr
-                    .job_engine(&id)
-                    .or_else(|| ocr.default_engine())
-                    .unwrap_or(Engine::Drive);
-                crate::workspace::privacy_note(text: locale.ocr_privacy(engine))
+                let note = match ocr.job_engine(&id) {
+                    Some(engine) => locale.ocr_privacy(engine),
+                    None => locale.ocr_privacy_pending(),
+                };
+                crate::workspace::privacy_note(text: note)
             }
         </div>
         if finished {
@@ -601,6 +602,7 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
     };
+    let reserved_engine = reservation.engine().and_then(|value| value.parse().ok());
     let error = |status, message: String| {
         (
             status,
@@ -611,7 +613,7 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
         )
     };
     let text = &locale.text().ocr;
-    let (upload, file_name, engine) = match receive(&mut form, ocr).await? {
+    let (upload, file_name, engine) = match receive(&mut form, ocr, reserved_engine).await? {
         Ok(received) => received,
         Err(UploadProblem::Document(problem)) => {
             return Ok(error(
@@ -675,6 +677,7 @@ enum UploadProblem {
 async fn receive(
     form: &mut Multipart,
     ocr: &Ocr,
+    reserved_engine: Option<Engine>,
 ) -> Result<Result<(UploadedDocument, String, Engine), UploadProblem>> {
     let mut received = None;
     let mut engine = None;
@@ -698,6 +701,9 @@ async fn receive(
                 let Ok(chosen) = value.trim().parse::<Engine>() else {
                     return Ok(Err(UploadProblem::InvalidModel));
                 };
+                if reserved_engine.is_some_and(|reserved| reserved != chosen) {
+                    return Ok(Err(UploadProblem::InvalidModel));
+                }
                 if !ocr.engine_available(chosen) {
                     return Ok(Err(UploadProblem::UnavailableModel));
                 }
@@ -720,9 +726,12 @@ async fn receive(
             _ => {}
         }
     }
-    let Some(engine) = engine.or_else(|| ocr.default_engine()) else {
+    let Some(engine) = engine.or(reserved_engine).or_else(|| ocr.default_engine()) else {
         return Ok(Err(UploadProblem::UnavailableTool));
     };
+    if !ocr.engine_available(engine) {
+        return Ok(Err(UploadProblem::UnavailableModel));
+    }
     Ok(received
         .map(|(document, name)| (document, name, engine))
         .ok_or(UploadProblem::Document(DocumentProblem::Missing)))

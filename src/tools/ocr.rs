@@ -532,6 +532,7 @@ fn decode_bounded_image(
         || width > MAX_IMAGE_SIDE
         || height > MAX_IMAGE_SIDE
         || u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS
+        || decoder.total_bytes() > MAX_IMAGE_DECODE_BYTES
     {
         return Err(DocumentProblem::Unreadable);
     }
@@ -659,35 +660,115 @@ mod tests {
         !crc
     }
 
-    fn png_header_only(width: u32, height: u32) -> Vec<u8> {
-        let mut ihdr = Vec::with_capacity(17);
-        ihdr.extend_from_slice(b"IHDR");
+    fn png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+        let len = u32::try_from(data.len()).unwrap();
+        out.extend_from_slice(&len.to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
+    }
+
+    /// Builds a valid, fully decodable solid-zero PNG of arbitrary dimensions and depth without
+    /// allocating an uncompressed pixel buffer in the test process.
+    fn valid_zero_png(width: u32, height: u32, bit_depth: u8, color_type: u8) -> Vec<u8> {
+        let channels: u64 = match color_type {
+            0 => 1,
+            6 => 4,
+            _ => unreachable!("unsupported test PNG color type"),
+        };
+        let row_bytes = 1 + u64::from(width) * channels * u64::from(bit_depth) / 8;
+        let total_raw = row_bytes * u64::from(height);
+
+        let mut zlib = Vec::with_capacity(usize::try_from(total_raw / 150 + 64).unwrap());
+        zlib.extend_from_slice(&[0x78, 0x01]);
+        let mut bit_buf = 0_u32;
+        let mut bit_count = 0_u32;
+        let push = |buf: &mut Vec<u8>, bit_buf: &mut u32, bit_count: &mut u32, val: u32, n: u32| {
+            *bit_buf |= val << *bit_count;
+            *bit_count += n;
+            while *bit_count >= 8 {
+                buf.push((*bit_buf & 0xff) as u8);
+                *bit_buf >>= 8;
+                *bit_count -= 8;
+            }
+        };
+        // BFINAL=1, BTYPE=01 (fixed Huffman).
+        push(&mut zlib, &mut bit_buf, &mut bit_count, 0b011, 3);
+        if total_raw > 0 {
+            // Literal 0: 8-bit fixed Huffman code 0x30 (00110000 MSB-first -> 0x0c LSB-first).
+            push(&mut zlib, &mut bit_buf, &mut bit_count, 0x0c, 8);
+            let mut rem = total_raw - 1;
+            // Length 258 (symbol 285: 0xc5 MSB-first -> 0xa3 LSB-first) + distance 1 (0b00000).
+            while rem >= 258 {
+                push(&mut zlib, &mut bit_buf, &mut bit_count, 0x00a3, 13);
+                rem -= 258;
+            }
+            for _ in 0..rem {
+                push(&mut zlib, &mut bit_buf, &mut bit_count, 0x0c, 8);
+            }
+        }
+        // End-of-block (symbol 256: 7 zero bits).
+        push(&mut zlib, &mut bit_buf, &mut bit_count, 0, 7);
+        if bit_count > 0 {
+            zlib.push((bit_buf & 0xff) as u8);
+        }
+        let adler = (u32::try_from(total_raw % 65_521).unwrap() << 16) | 1;
+        zlib.extend_from_slice(&adler.to_be_bytes());
+
+        let mut out = Vec::with_capacity(zlib.len() + 64);
+        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
         ihdr.extend_from_slice(&width.to_be_bytes());
         ihdr.extend_from_slice(&height.to_be_bytes());
-        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale
-        let mut out = Vec::new();
-        out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
-        out.extend_from_slice(&13_u32.to_be_bytes());
-        out.extend_from_slice(&ihdr);
-        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        ihdr.extend_from_slice(&[bit_depth, color_type, 0, 0, 0]);
+        png_chunk(&mut out, *b"IHDR", &ihdr);
+        png_chunk(&mut out, *b"IDAT", &zlib);
+        png_chunk(&mut out, *b"IEND", &[]);
         out
     }
 
     #[test]
-    fn decode_bounded_image_rejects_oversized_sides_and_pixel_counts_before_decoding() {
+    fn decode_bounded_image_enforces_side_pixel_and_byte_limits_on_valid_pngs() {
         let dir = tempfile::tempdir().unwrap();
 
+        // Positive controls prove valid fixtures at/below every limit decode cleanly.
+        let ok_rgba16 = dir.path().join("ok_rgba16.png");
+        std::fs::write(&ok_rgba16, valid_zero_png(4, 4, 16, 6)).unwrap();
+        let decoded_rgba16 = decode_bounded_image(&ok_rgba16, Some(ImageFormat::Png)).unwrap();
+        assert_eq!((decoded_rgba16.width(), decoded_rgba16.height()), (4, 4));
+        assert_eq!(decoded_rgba16.color(), image::ColorType::Rgba16);
+
+        let max_side_ok = dir.path().join("max_side_ok.png");
+        std::fs::write(&max_side_ok, valid_zero_png(MAX_IMAGE_SIDE, 1, 8, 0)).unwrap();
+        let decoded_wide = decode_bounded_image(&max_side_ok, Some(ImageFormat::Png)).unwrap();
+        assert_eq!(
+            (decoded_wide.width(), decoded_wide.height()),
+            (MAX_IMAGE_SIDE, 1)
+        );
+
+        // Side limit exceeded (> 16,384 px) on a valid PNG.
         let wide = dir.path().join("wide.png");
-        std::fs::write(&wide, png_header_only(MAX_IMAGE_SIDE + 1, 16)).unwrap();
+        std::fs::write(&wide, valid_zero_png(MAX_IMAGE_SIDE + 1, 1, 8, 0)).unwrap();
         assert_eq!(
             decode_bounded_image(&wide, Some(ImageFormat::Png)).unwrap_err(),
             DocumentProblem::Unreadable
         );
 
+        // Pixel limit exceeded (49 MP > 40 MP) while decoded bytes (49 MB) stay under 256 MiB.
         let too_many_pixels = dir.path().join("bomb.png");
-        std::fs::write(&too_many_pixels, png_header_only(7_000, 7_000)).unwrap();
+        std::fs::write(&too_many_pixels, valid_zero_png(7_000, 7_000, 8, 0)).unwrap();
         assert_eq!(
             decode_bounded_image(&too_many_pixels, Some(ImageFormat::Png)).unwrap_err(),
+            DocumentProblem::Unreadable
+        );
+
+        // Decoded byte limit exceeded on a valid 7,500x4,500 RGBA16 PNG (33.75 MP <= 40 MP,
+        // both sides <= 16,384, but 270,000,000 bytes > 256 MiB).
+        let rgba16_too_large = dir.path().join("rgba16_270mb.png");
+        std::fs::write(&rgba16_too_large, valid_zero_png(7_500, 4_500, 16, 6)).unwrap();
+        assert_eq!(
+            decode_bounded_image(&rgba16_too_large, Some(ImageFormat::Png)).unwrap_err(),
             DocumentProblem::Unreadable
         );
     }
