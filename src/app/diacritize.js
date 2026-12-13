@@ -164,9 +164,9 @@
     });
     // A job the server may have accepted stays observed even while its cancellation is
     // pending or unconfirmed, so it stays alive and a completion can still win in place.
-    function observe(chosenFile) {
+    function observe(chosenFile, accepted = true) {
       if (!cancellationPending()) transition('observing', form.dataset.observing);
-      observer.watch(state.job, chosenFile);
+      observer.watch(state.job, chosenFile, accepted);
     }
     function reservationFailed(failure) {
       if (failure?.uncertain) {
@@ -282,7 +282,7 @@
           return;
         }
         if (!current(run) || state.phase === 'cancelled') return;
-        if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null);
+        if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null, false);
         else if (!cancellationPending()) transition('failed');
         // A pending or unconfirmed cancellation keeps its own message.
         if (!cancellationPending()) showError(failure?.error || form.dataset.failed, failure?.job || state.job?.next);

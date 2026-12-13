@@ -249,7 +249,7 @@
           // its existing identity and keep duplicate submission locked.
           transition('observing', form.dataset.observing);
           uncertainUpload = true;
-          observer.watch(state.job, file);
+          observer.watch(state.job, file, false);
           void recoverUpload();
         } else {
           transition('failed');

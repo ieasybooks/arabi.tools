@@ -560,3 +560,43 @@ for (const language of ['ar', 'en']) {
     await expect(page.getByRole('alert')).toHaveText('Busy');
   });
 }
+
+for (const language of ['ar', 'en']) {
+  test(`a late acceptance cannot hide another tab’s active transcription in ${language}`, async ({ page, context, request }) => {
+    await locale(page, 'transcribe', language);
+    const delayed = pending();
+    let first;
+    await page.route('**/transcribe/jobs/*/audio', async route => {
+      // Hold the headers outside the shared browser context until the second job starts.
+      const response = await request.post(route.request().url(), {
+        multipart: { file: { name: 'first.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) } },
+      });
+      first = await response.json();
+      await delayed.promise;
+      await route.fulfill({ response });
+    });
+    const send = async tab => {
+      await tab.locator('#upload-form [name=file]').setInputFiles(speech);
+      await tab.locator('#upload-form [type=submit]').click();
+    };
+    try {
+      await send(page);
+      await expect.poll(() => first?.next).toBeTruthy();
+      await expect.poll(async () => (await page.request.get(first.next)).text(), { timeout: 30_000 }).toContain('data-phase="completed"');
+
+      const second = await context.newPage();
+      await second.goto('/transcribe');
+      await send(second);
+      await expect(second.locator('.workspace-observer [data-phase=processing]')).toHaveCount(1);
+      const job = await second.locator('.workspace-recovery').getAttribute('href');
+      expect(job).not.toBe(first.next);
+      delayed.release();
+      await expect.poll(async () => (await context.cookies()).find(c => c.name === 'transcription_job')?.value).toBe(first.job_id);
+      await second.reload();
+      await expect(second).toHaveURL(new RegExp(`${job}$`), { timeout: 3000 });
+      await expect(second.locator('[data-phase=completed]')).toBeVisible();
+    } finally {
+      delayed.release();
+    }
+  });
+}

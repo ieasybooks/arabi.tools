@@ -7,6 +7,18 @@
     try { if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, value); } catch { /* Storage is optional. */ }
   };
   app.randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  // A late response in another tab can replace the shared last-job cookie.
+  // Keep only an active job URL in this history entry, never its input.
+  const rememberActive = path => {
+    if ((history.state?.arabiJob ?? null) === path) return;
+    try { history.replaceState({ ...history.state, arabiJob: path }, ''); }
+    catch { /* The server's recovery link still works if history is unavailable. */ }
+  };
+  const activeJob = history.state?.arabiJob;
+  if (activeJob?.startsWith(`${location.pathname.split('/jobs/')[0]}/jobs/`) && activeJob !== location.pathname
+      && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+    location.replace(activeJob);
+  }
   const mounts = [];
   const controllers = new Map();
   const discover = () => {
@@ -148,8 +160,10 @@
         if (previous) previous.hidden = true;
         if (view) view.hidden = false;
       }
+      if (phase === 'queued' || phase === 'processing') rememberActive(back.pathname);
       if (terminal.has(phase)) {
         if (phase === 'completed' && !result) return; // Keep the recovery path if rendering is incomplete.
+        rememberActive(null);
         ended = true;
         desired = '';
         if (resultId !== jobId) release(jobId);
@@ -203,6 +217,7 @@
       reserve: recover,
       markPrevious,
       begin() {
+        rememberActive(null);
         if (keepOpen) keepOpen.hidden = true;
         if (jobId !== resultId) release(jobId);
         if (back) back.hidden = true; // Until the next job has a link of its own.
@@ -214,7 +229,8 @@
         sync();
         markPrevious();
       },
-      watch(reply, file) {
+      watch(reply, file, accepted = true) {
+        if (accepted) rememberActive(reply.next);
         jobId = reply.job_id;
         ended = false;
         desired = jobId;
