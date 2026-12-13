@@ -152,6 +152,10 @@
     let jobId = null;
     const language = document.querySelector('.language-switch input[name=back]');
     let resultPath = location.pathname;
+    const clearRecovery = () => {
+      if (back) back.hidden = true;
+      if (language) language.value = resultPath;
+    };
     let resultId = output.querySelector('[data-result]')?.dataset.jobId;
     let desired = '';
     let ended = false;
@@ -204,6 +208,7 @@
       if (terminal.has(phase)) {
         if (phase === 'completed' && !result) return; // Keep the recovery path if rendering is incomplete.
         rememberActive(null);
+        if (phase === 'missing') clearRecovery();
         ended = true;
         desired = '';
         if (resultId !== jobId) release(jobId);
@@ -259,8 +264,7 @@
         rememberActive(null);
         if (keepOpen) keepOpen.hidden = true;
         if (jobId !== resultId) release(jobId);
-        if (back) back.hidden = true;
-        if (language) language.value = resultPath;
+        clearRecovery();
         jobId = null;
         desired = '';
         ended = false;

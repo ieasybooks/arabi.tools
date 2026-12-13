@@ -358,6 +358,7 @@ test('missing jobs keep the mounted source and expose the tool for a new attempt
   await expect(page.locator('.submission-status')).toContainText('غير متاحة أو انتهت صلاحيتها');
   await expect(page.locator('#source-text')).toHaveValue('نص لا ينبغي أن يختفي');
   await expect(page.getByRole('button', { name: 'شكِّل النص', exact: true })).toBeEnabled();
+  await expect(page.locator('.language-switch [name=back]')).toHaveValue('/diacritize', { timeout: 1500 });
   const response = await page.goto(`/diacritize/jobs/${id}`);
   expect(response.status()).toBe(404);
   await expect(page.locator('.notice')).toContainText('غير متاحة أو انتهت صلاحيتها');
@@ -488,6 +489,7 @@ test('a missing job resolves uncertain cancellation while keeping the source and
   await page.getByRole('button', { name: 'شكِّل النص', exact: true }).click();
   await expect(page.locator('.workspace-result .result')).toBeVisible();
   const previous = await page.locator('#diacritized-text').inputValue();
+  const previousJob = await page.locator('.workspace-recovery').getAttribute('href');
   const id = '00000000000000000000000000000002';
   const job = `/diacritize/jobs/${id}`;
   await page.route('**/diacritize/jobs', route => route.fulfill({ json: { job_id: id, next: job, text: `${job}/text`, cancel: `${job}/cancel` } }));
@@ -506,6 +508,7 @@ test('a missing job resolves uncertain cancellation while keeping the source and
   await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'missing');
   await expect(page.locator('#source-text')).toHaveValue('اللغة العربية جميلة');
   await expect(page.locator('#diacritized-text')).toHaveValue(previous);
+  await expect(page.locator('.language-switch [name=back]')).toHaveValue(previousJob, { timeout: 1500 });
   await expect(page.getByRole('button', { name: 'شكِّل النص', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toBeHidden();
 });
