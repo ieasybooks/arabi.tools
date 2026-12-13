@@ -234,7 +234,12 @@ for (const locale of ['ar', 'en']) {
     await expect(root.locator('[data-ocr-source-error]')).toContainText(locale === 'ar' ? 'وعدد صفحات النتيجة 3' : 'result has 3');
     await screenshot(page, `${locale}-320-ocr-source-mismatch`);
     await expect(root.locator('canvas')).toHaveCount(0);
-    await restore(page, await original());
+    const replacement = { name: 'review.pdf', mimeType: 'application/pdf', buffer: await original() };
+    await root.locator('[data-ocr-source-file]').setInputFiles(replacement);
+    await expect(root.locator('[data-ocr-confirm]')).not.toBeChecked({ timeout: 2000 });
+    await expect(root.locator('[data-ocr-source-error]')).toBeHidden();
+    await root.locator('[data-ocr-confirm]').check();
+    await root.locator('[data-ocr-source-picker] button').click();
     await rendered(page, 1);
     await expect(root.locator('[data-ocr-source-status]')).toHaveText(locale === 'ar' ? 'أصل مرفق محليًا' : 'Locally attached source');
     await screenshot(page, `${locale}-320-ocr-source-restored`);

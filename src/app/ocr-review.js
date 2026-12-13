@@ -321,6 +321,14 @@
         if (!stale()) previewFailure(labels.source_failed);
       }
     }
+    on(fileField, 'change', () => {
+      // Confirmation belongs to this selection, including while its preview is loading.
+      confirm.checked = false;
+      void attach(null, true);
+    });
+    on(confirm, 'change', () => {
+      if (!confirm.checked && source?.local) void attach(null, true);
+    });
     on(picker, 'submit', (event) => {
       event.preventDefault();
       if (!fileField.files[0] || !confirm.checked) {
