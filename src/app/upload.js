@@ -114,6 +114,11 @@
       }, { signal: lifetime.signal });
     }
     const observer = app.observeWorkspace(root, (phase, message, result, update) => {
+      // The observer can confirm revocation before the recovery response arrives.
+      if (phase === 'missing' && uncertainUpload) {
+        releasedUpload();
+        return;
+      }
       if (phase === 'completed' && result) {
         resultIsCurrent = true; // The input stays locked while a job runs, so it is the file sent.
         foldInView();
@@ -159,6 +164,22 @@
       xhr.onerror = xhr.onabort = xhr.ontimeout = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
       xhr.send(body);
     });
+    function releasedUpload() {
+      uncertainUpload = false;
+      clearTimeout(recoveryTimer);
+      // Recovery can finish while the visitor is on a link that folds away.
+      // Keep unrelated focus in place; the selected file's button stays mounted.
+      const focused = document.activeElement;
+      if (progress.contains(focused) || focused === back || focused === root.querySelector('.retry-observation')) {
+        button.focus({ preventScroll: true });
+      }
+      observer.begin();
+      state.job = null;
+      const language = document.querySelector('.language-switch input[name=back]');
+      if (language) language.value = location.pathname;
+      transition('failed');
+      showError(form.dataset.failed);
+    }
     async function recoverUpload() {
       if (recovering || !uncertainUpload || !state.job?.recover) return;
       clearTimeout(recoveryTimer);
@@ -170,22 +191,9 @@
         if (!current(run) || state.job !== job || !uncertainUpload || reply.retry !== true) return;
         // The server revoked the unused reservation under the same lock as
         // begin_upload. A late upload can no longer be accepted after we unlock.
-        uncertainUpload = false;
-        // Recovery can finish while the visitor is on a link that folds away.
-        // Keep unrelated focus in place; the selected file's button stays mounted.
-        const focused = document.activeElement;
-        if (progress.contains(focused) || focused === back || focused === root.querySelector('.retry-observation')) {
-          button.focus({ preventScroll: true });
-        }
-        observer.begin();
-        state.job = null;
-        const language = document.querySelector('.language-switch input[name=back]');
-        if (language) language.value = location.pathname;
-        transition('failed');
-        showError(form.dataset.failed);
+        releasedUpload();
       } catch {
-        // The release response can be lost too. A removed reservation stops its
-        // observer's heartbeats, so repeat the idempotent check independently.
+        // Keep retrying until either the observer or the HTTP response confirms release.
         if (current(run) && uncertainUpload && state.job === job) {
           recoveryTimer = setTimeout(() => { void recoverUpload(); }, 2_000);
         }
