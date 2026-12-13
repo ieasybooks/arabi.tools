@@ -189,8 +189,19 @@
       const language = document.querySelector('.language-switch input[name=back]');
       if (language) language.value = reply.next;
     };
+    function markPrevious(isCurrent) {
+      const result = output.querySelector('[data-result]');
+      if (!previous || !result) return;
+      previous.hidden = Boolean(isCurrent?.(result.dataset));
+      if (!previous.hidden) {
+        previous.textContent = result.dataset.model
+          ? root.dataset.previousModel.replace('{model}', result.dataset.model)
+          : root.dataset.previous;
+      }
+    }
     return {
       reserve: recover,
+      markPrevious,
       begin() {
         if (keepOpen) keepOpen.hidden = true;
         if (jobId !== resultId) release(jobId);
@@ -201,13 +212,7 @@
         if (delayed) delayed.hidden = true;
         if (retry) retry.hidden = true;
         sync();
-        const result = output.querySelector('[data-result]');
-        if (previous && result) {
-          previous.textContent = result.dataset.model
-            ? root.dataset.previousModel.replace('{model}', result.dataset.model)
-            : root.dataset.previous;
-          previous.hidden = false;
-        }
+        markPrevious();
       },
       watch(reply, file) {
         jobId = reply.job_id;

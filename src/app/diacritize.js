@@ -36,6 +36,7 @@
     const current = run => !disposed && run === generation;
     const updateFile = app.fileSelection(form, documentButton, locked, problem => {
       clearError();
+      updatePrevious();
       if (problem) { file.setAttribute('aria-invalid', 'true'); showError(problem); }
     }, lifetime.signal);
 
@@ -211,9 +212,14 @@
       }
     }
     cancel.addEventListener('click', () => { void cancelJob(); }, { signal: lifetime.signal });
-    source.addEventListener('input', updateCount, { signal: lifetime.signal });
-    for (const input of modes) input.addEventListener('change', () => { showMode(); rememberChoice(); }, { signal: lifetime.signal });
-    for (const input of models) input.addEventListener('change', () => { clearError(); rememberChoice(); }, { signal: lifetime.signal });
+    function updatePrevious() {
+      observer.markPrevious(result =>
+        result.mode === form.elements.input_mode.value && result.modelValue === form.elements.model.value &&
+        (result.mode === 'text' ? result.source === source.value : app.sources.get(result.jobId) === file.files[0]));
+    }
+    source.addEventListener('input', () => { updateCount(); updatePrevious(); }, { signal: lifetime.signal });
+    for (const input of modes) input.addEventListener('change', () => { showMode(); rememberChoice(); updatePrevious(); }, { signal: lifetime.signal });
+    for (const input of models) input.addEventListener('change', () => { clearError(); rememberChoice(); updatePrevious(); }, { signal: lifetime.signal });
     window.addEventListener('pagehide', () => { if (attempt) app.store(attemptKey, attempt); }, { signal: lifetime.signal });
     window.addEventListener('pageshow', event => { if (event.persisted) app.store(attemptKey, null); }, { signal: lifetime.signal });
     form.addEventListener('submit', async event => {

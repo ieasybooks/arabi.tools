@@ -509,3 +509,33 @@ test('a missing job resolves uncertain cancellation while keeping the source and
   await expect(page.getByRole('button', { name: 'شكِّل النص', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toBeHidden();
 });
+
+for (const language of ['ar', 'en']) {
+  test(`diacritization labels a retained result when its draft changes in ${language}`, async ({ page }) => {
+    await locale(page, 'diacritize', language);
+    const source = page.locator('#source-text');
+    const original = 'اللغة العربية جميلة';
+    const previous = page.locator('.previous-result');
+    const output = page.locator('#diacritized-text');
+    await source.fill(original);
+    await page.locator('button[type=submit][data-mode=text]').click();
+    await expect(output).toBeVisible();
+    const text = await output.inputValue();
+    await expect(previous).toBeHidden();
+
+    await source.fill('هذا نص آخر');
+    await expect(previous).toBeVisible({ timeout: 2000 });
+    await expect(output).toHaveValue(text);
+    await expect(page.locator('.workspace-result .result')).toHaveAttribute('data-source', original);
+    await source.fill(original);
+    await expect(previous).toBeHidden();
+    await page.locator('[name=model][value=catt]').check();
+    await expect(previous).toBeVisible();
+    await page.locator('[name=model][value=shakkelha]').check();
+    await expect(previous).toBeHidden();
+    await page.locator('[name=input_mode][value=document]').check();
+    await expect(previous).toBeVisible();
+    await page.locator('[name=input_mode][value=text]').check();
+    await expect(previous).toBeHidden();
+  });
+}
