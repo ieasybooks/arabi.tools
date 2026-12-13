@@ -660,3 +660,25 @@ for (const language of ['ar', 'en']) {
     } finally { delayed.release(); }
   });
 }
+
+test('a cancellation that wins the upload race is still reported when its reply is lost', async ({ page }) => {
+  await page.goto('/diacritize');
+  await page.locator('#source-text').fill('اللغة العربية جميلة');
+  const cancelled = pending();
+  await page.route('**/diacritize/jobs/*/text', async route => {
+    await cancelled.promise;
+    await route.continue();
+  });
+  await page.route('**/diacritize/jobs/*/cancel', async route => {
+    const response = await route.fetch();
+    expect((await response.json()).cancelled).toBe(true);
+    await route.abort();
+    cancelled.release();
+  });
+  await page.locator('button[type=submit][data-mode=text]').click();
+  await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'submitting');
+  await page.locator('.cancel-upload').click();
+  await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'cancelled', { timeout: 3000 });
+  await expect(page.locator('#source-text')).toBeEditable();
+  await expect(page.getByRole('alert')).toBeHidden();
+});

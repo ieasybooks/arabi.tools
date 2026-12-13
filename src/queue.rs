@@ -938,8 +938,18 @@ impl<R: Send + Sync + 'static> Upload<R> {
 
 impl<R: Send + Sync + 'static> Drop for Upload<R> {
     fn drop(&mut self) {
-        if !self.submitted {
-            self.queue.lock().jobs.remove(&self.id);
+        if self.submitted {
+            return;
+        }
+        let mut state = self.queue.lock();
+        // A concurrent cancellation already recorded a terminal outcome. Release
+        // the uploading slot but keep that outcome available to late observers.
+        if let Some(job) = state.jobs.get_mut(&self.id)
+            && job.status.borrow().is_finished()
+        {
+            job.uploading = false;
+        } else {
+            state.jobs.remove(&self.id);
         }
     }
 }
@@ -1481,6 +1491,7 @@ mod tests {
         );
         settle().await;
         assert!(queue.result(&id).is_none());
+        assert_eq!(status(&queue, &id), "Cancelled(User)");
         assert_eq!(queue.availability(client(1)), Ok(()));
     }
 

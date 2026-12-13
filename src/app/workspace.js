@@ -125,7 +125,7 @@
         const uncertain = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
         xhr.onload = () => {
           finish();
-          if (xhr.response?.error) reject(xhr.response);
+          if (xhr.response?.error) reject({ ...xhr.response, status: xhr.status });
           else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
           else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
           else uncertain();

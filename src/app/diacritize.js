@@ -256,8 +256,11 @@
           return;
         }
         if (!current(run) || state.phase === 'cancelled') return;
-        if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null, { accepted: false });
-        else {
+        // A 409 can mean cancellation won before the upload reached the queue.
+        // Observe that job even if the cancellation response itself was lost.
+        if (state.job && (failure?.uncertain || (cancellationPending() && failure?.status === 409))) {
+          observe(documentMode ? chosenFile : null, { accepted: false });
+        } else {
           observer.begin();
           state.job = null;
           transition('failed');
