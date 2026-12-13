@@ -486,7 +486,7 @@ async fn receive(
             Some("language") => language = Some(field.text().await?),
             Some("file") => {
                 let file_name = field.file_name().unwrap_or_default().to_owned();
-                if !has_accepted_extension(&file_name) {
+                if audio.is_some() || !has_accepted_extension(&file_name) {
                     return Ok(Err(AudioProblem::WrongType));
                 }
                 let Some(path) = save(&mut field).await? else {

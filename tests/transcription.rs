@@ -575,6 +575,24 @@ async fn refused_upload(name: &str, audio: &[u8], message: &str) -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn refuses_multiple_recordings_in_one_job_and_allows_retry() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let upload = app.reserve().await?;
+    let files = multipart::Form::new()
+        .part("file", multipart::Part::bytes(MP3).file_name("first.mp3"))
+        .part("file", multipart::Part::bytes(M4A).file_name("second.m4a"));
+    let response = app
+        .client
+        .post(app.url(&upload))
+        .multipart(files)
+        .send()
+        .await?;
+    json_reply(response, StatusCode::UNPROCESSABLE_ENTITY).await?;
+    app.reserve().await?;
+    app.stop().await
+}
+
+#[tokio::test]
 async fn refuses_a_form_without_a_file_and_allows_retry() -> anyhow::Result<()> {
     let app = TestApp::start().await?;
     let upload = app.reserve().await?;
