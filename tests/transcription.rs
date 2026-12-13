@@ -92,6 +92,8 @@ async fn transcribe_fixture(
         if extension == "txt" {
             assert!(body.lines().all(|line| line == ARABIC_TEXT), "{body}");
         } else {
+            // Four speech segments, each with one gap retry for the short mock reply.
+            assert_eq!(body.trim().split("\n\n").count(), 8, "{body}");
             assert_subtitles(&body)?;
             assert_cues_shown(&page, &body)?;
         }

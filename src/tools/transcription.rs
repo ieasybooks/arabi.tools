@@ -100,7 +100,11 @@ impl Transcription {
             .check()
             .await
             .context("ffmpeg is required")?;
-        let segmenter = Arc::new(SileroSegmenter::new(SileroConfig::default())?);
+        let segmenter = Arc::new(SileroSegmenter::new(SileroConfig {
+            // Keep the site's existing speech boundaries across Tafrigh's default change.
+            threshold: 0.5,
+            ..SileroConfig::default()
+        })?);
         let mut configured = Vec::new();
         for (code, wit) in languages {
             let recognizer = WitRecognizer::new(wit)
