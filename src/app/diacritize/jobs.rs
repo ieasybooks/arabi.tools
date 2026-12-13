@@ -51,7 +51,7 @@ struct Reservation {
     attempt: Option<String>,
 }
 
-#[route(POST, with(crate::app::TEXT_LIMIT))]
+#[route(POST, with(crate::app::upload::TEXT_LIMIT))]
 pub(super) async fn reserve(
     cx: &Cx,
     reservation: Option<Form<Reservation>>,
@@ -113,13 +113,8 @@ fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Re
 }
 
 fn rejected(cx: &Cx, rejection: Rejection) -> (StatusCode, Json<Reply>) {
-    let status = match rejection {
-        Rejection::Closed | Rejection::Full => StatusCode::SERVICE_UNAVAILABLE,
-        Rejection::ActiveJob => StatusCode::TOO_MANY_REQUESTS,
-        Rejection::NoReservation => StatusCode::CONFLICT,
-    };
     (
-        status,
+        crate::workspace::rejection_status(rejection),
         Json(Reply::Error {
             error: Locale::of(cx).diacritization_rejection(rejection).into(),
             job: if rejection == Rejection::ActiveJob {

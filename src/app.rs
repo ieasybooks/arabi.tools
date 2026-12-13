@@ -6,6 +6,7 @@ mod health;
 mod language;
 mod ocr;
 mod transcribe;
+mod upload;
 
 use std::fmt::Write;
 
@@ -18,8 +19,8 @@ use topcoat::{
     font::{Font, UnicodeRange, UnicodeRanges, font},
     icon::icon,
     router::{
-        Body, BodyLimit, ForwardedHeader, HeaderName, Router, RouterBuilderDiscoverExt, Slot,
-        StatusCode, TrustedProxies,
+        Body, ForwardedHeader, HeaderName, Router, RouterBuilderDiscoverExt, Slot, StatusCode,
+        TrustedProxies,
         content::Json,
         error::NotFoundError,
         header::{CACHE_CONTROL, CONTENT_TYPE},
@@ -35,7 +36,6 @@ use topcoat::{
 use crate::i18n::Locale;
 use crate::icons;
 use crate::meta::{PageMeta, origin};
-use crate::tools::MAX_UPLOAD_BYTES;
 use crate::tools::diacritization::Diacritization;
 use crate::tools::ocr::Ocr;
 use crate::tools::transcription::Transcription;
@@ -60,14 +60,6 @@ const SOURCE_URL: &str = "https://github.com/ieasybooks/arabi.tools";
 
 /// The initiative behind the site.
 const INITIATIVE_URL: &str = "https://ieasybooks.com";
-
-/// Room for the form fields and boundaries around an uploaded file.
-const FORM_OVERHEAD: usize = 64 * 1024;
-fn upload_limit() -> BodyLimit {
-    let bytes = usize::try_from(MAX_UPLOAD_BYTES).expect("the upload limit fits in 32 bits");
-    BodyLimit::max(bytes + FORM_OVERHEAD)
-}
-const TEXT_LIMIT: BodyLimit = BodyLimit::max(FORM_OVERHEAD);
 
 /// The site's router. `assets` must be bundled from the same build.
 pub fn router(
@@ -577,6 +569,28 @@ async fn missing_page(cx: &Cx, locale: Locale) -> Result<impl View> {
                 <h1>(text.not_found_title)</h1>
                 <p class="lead">(text.not_found)</p>
                 <p><a class="button primary" href=(href!(home))>(text.back_home)</a></p>
+            </div>
+        </section>
+    })
+}
+
+#[component]
+async fn tool_hero(
+    cx: &Cx,
+    locale: Locale,
+    name: &'static str,
+    lead: Option<&'static str>,
+) -> Result<impl View> {
+    Ok(view! {
+        <section class="tool-hero">
+            <div class="container">
+                <p class="crumbs">
+                    <a href=(href!(home))>(locale.text().all_tools)</a>
+                </p>
+                <h1>(name)</h1>
+                if let Some(description) = lead {
+                    <p class="lead">(description)</p>
+                }
             </div>
         </section>
     })

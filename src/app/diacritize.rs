@@ -3,16 +3,12 @@
 mod jobs;
 use self::jobs::job::id;
 
-use serde_json::json;
 use topcoat::{
     Result,
     asset::{Asset, asset},
     context::{Cx, context},
     icon::icon,
-    router::{
-        href, page,
-        request::{client_ip, uri},
-    },
+    router::{href, page, request::client_ip},
     runtime::signal,
     view::{View, component, view},
 };
@@ -35,7 +31,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let text = &locale.text().diacritization;
     let tool = context::<Diacritization>(cx);
     Ok(view! {
-        tool_hero(locale: locale, lead: true)
+        super::tool_hero(locale: locale, name: text.name, lead: Some(text.description))
         <section class="workspace">
             <div class="container workspace-layout">
                 <div class="workspace-entry">
@@ -76,36 +72,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
 /// The public tool is indexed; every job route is private.
 pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
-    let text = locale.text();
-    let page_path = href!(page).resolve(cx);
-    let path = uri(cx).path();
-    let title = locale.page_title(text.diacritization.name);
-    let description = text.diacritization.description.to_owned();
-    if path == page_path {
-        Some(PageMeta {
-            title,
-            description: description.clone(),
-            index: true,
-            structured_data: Some(json!({
-                "@context": "https://schema.org",
-                "@type": "WebApplication",
-                "name": text.diacritization.name,
-                "url": format!("{origin}{page_path}"),
-                "description": description,
-                "inLanguage": locale.code(),
-                "applicationCategory": "UtilitiesApplication",
-                "operatingSystem": "Any",
-                "browserRequirements": "Requires JavaScript",
-                "isAccessibleForFree": true,
-                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-                "isPartOf": {"@type": "WebSite", "name": text.site_name, "url": format!("{origin}/")},
-            })),
-        })
-    } else if path.starts_with(&format!("{page_path}/")) {
-        Some(PageMeta::private(title, description))
-    } else {
-        None
-    }
+    PageMeta::tool(
+        cx,
+        locale,
+        origin,
+        &href!(page).resolve(cx),
+        locale.text().diacritization.name,
+        locale.text().diacritization.description.to_owned(),
+        "UtilitiesApplication",
+    )
 }
 
 /// One container holds the input and the output side by side, as in a translation tool. One model
@@ -424,21 +399,5 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
                 <bdi lang="en" dir="ltr">(text.catt)</bdi>
             </label>
         </fieldset>
-    })
-}
-
-#[component]
-pub(super) async fn tool_hero(cx: &Cx, locale: Locale, lead: bool) -> Result<impl View> {
-    let text = &locale.text().diacritization;
-    Ok(view! {
-        <section class="tool-hero">
-            <div class="container">
-                <p class="crumbs"><a href=(href!(super::home))>(text.all_tools)</a></p>
-                <h1>(text.name)</h1>
-                if lead {
-                    <p class="lead">(text.description)</p>
-                }
-            </div>
-        </section>
     })
 }

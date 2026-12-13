@@ -8,6 +8,7 @@ use topcoat::{
     context::Cx,
     icon::{IconData, icon},
     router::{
+        StatusCode,
         error::not_found,
         header::{CACHE_CONTROL, HeaderValue},
         response::response_headers,
@@ -19,13 +20,32 @@ use topcoat::{
 use crate::{
     i18n::Locale,
     icons,
-    queue::{JobId, Queue, Status, Watch},
+    queue::{JobId, Queue, Rejection, Status, Watch},
 };
 
 pub(crate) const SCRIPT: Asset = asset!("./app/workspace.js");
 
 pub(crate) fn private_response(cx: &Cx) {
     response_headers(cx).append(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+}
+
+pub(crate) fn rejection_status(rejection: Rejection) -> StatusCode {
+    match rejection {
+        Rejection::Closed | Rejection::Full => StatusCode::SERVICE_UNAVAILABLE,
+        Rejection::ActiveJob => StatusCode::TOO_MANY_REQUESTS,
+        Rejection::NoReservation => StatusCode::CONFLICT,
+    }
+}
+
+/// Browser phase and visual state for jobs without a user cancellation control.
+pub(crate) fn job_state<R>(status: &Status<R>) -> (&'static str, &'static str, Option<IconData>) {
+    match status {
+        Status::Reserved => ("reserved", "waiting", Some(icons::WAITING)),
+        Status::Waiting { .. } => ("queued", "waiting", Some(icons::WAITING)),
+        Status::Running { .. } => ("processing", "running", None),
+        Status::Done(_) => ("completed", "done", Some(icons::DONE)),
+        Status::Failed | Status::Cancelled(_) => ("failed", "failed", Some(icons::FAILED)),
+    }
 }
 
 /// Keep idle connections open and refresh the browser's observation deadline.

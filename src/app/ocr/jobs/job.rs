@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
     asset::{Asset, asset, asset_config},
@@ -11,10 +10,7 @@ use topcoat::{
     icon::icon,
     router::{
         StatusCode,
-        content::{
-            Json,
-            multipart::{Field, Multipart},
-        },
+        content::{Json, multipart::Multipart},
         error::RouterErrorExt,
         href, module_param, page, route,
     },
@@ -29,9 +25,7 @@ use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
 use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
-use crate::tools::ocr::{
-    Document, DocumentProblem, Engine, MAX_UPLOAD_BYTES, Ocr, UploadedDocument, download_name,
-};
+use crate::tools::ocr::{Document, DocumentProblem, Engine, Ocr, UploadedDocument, download_name};
 
 const PDF_MODULE: Asset = asset!("../../vendor/pdfjs/pdf.min.mjs");
 const PDF_WORKER: Asset = asset!("../../vendor/pdfjs/pdf.worker.min.mjs");
@@ -61,7 +55,7 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
         <script src=(COPY_SCRIPT) defer=(true)></script>
         <script src=(SEARCH_SCRIPT) defer=(true)></script>
         <script src=(ocr::REVIEW_SCRIPT) defer=(true)></script>
-        ocr::tool_hero(locale: locale, lead: false)
+        crate::app::tool_hero(locale: locale, name: locale.text().ocr.name, lead: None)
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
@@ -113,19 +107,7 @@ async fn job_status(
     let text = &locale.text().ocr;
     let finished = status.is_finished();
     let message = status_message(locale, &status);
-    let phase = match &status {
-        Status::Reserved => "reserved",
-        Status::Waiting { .. } => "queued",
-        Status::Running { .. } => "processing",
-        Status::Done(_) => "completed",
-        Status::Failed | Status::Cancelled(_) => "failed",
-    };
-    let (state, state_icon) = match &status {
-        Status::Reserved | Status::Waiting { .. } => ("waiting", Some(icons::WAITING)),
-        Status::Running { .. } => ("running", None),
-        Status::Done(_) => ("done", Some(icons::DONE)),
-        Status::Failed | Status::Cancelled(_) => ("failed", Some(icons::FAILED)),
-    };
+    let (phase, state, state_icon) = crate::workspace::job_state(&status);
     let pages = match &status {
         Status::Running { pages, .. } => *pages,
         _ => None,
@@ -516,7 +498,7 @@ async fn source_picker(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> 
 }
 
 /// Resolves an uncertain upload without releasing receiving or accepted work.
-#[route(POST "./recover", with(crate::app::upload_limit()))]
+#[route(POST "./recover", with(crate::app::upload::limit()))]
 pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
     crate::workspace::private_response(cx);
     let retry = context::<Ocr>(cx).queue.recover_upload(id(cx)?);
@@ -524,7 +506,7 @@ pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
 }
 
 /// Receives one file, validates its contents and page count, then queues the job.
-#[route(POST "./document", with(crate::app::upload_limit()))]
+#[route(POST "./document", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let locale = Locale::of(cx);
     let ocr = context::<Ocr>(cx);
@@ -622,15 +604,7 @@ async fn receive(
                 if engine.is_some() {
                     return Ok(Err(UploadProblem::InvalidModel));
                 }
-                // Model identifiers are short; never collect an arbitrary multipart field.
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    if bytes.len() + chunk.len() > 32 {
-                        return Ok(Err(UploadProblem::InvalidModel));
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                let Ok(value) = String::from_utf8(bytes) else {
+                let Some(value) = crate::app::upload::model(&mut field).await? else {
                     return Ok(Err(UploadProblem::InvalidModel));
                 };
                 let Ok(chosen) = value.trim().parse::<Engine>() else {
@@ -653,7 +627,8 @@ async fn receive(
                     Ok(document) => document,
                     Err(problem) => return Ok(Err(UploadProblem::Document(problem))),
                 };
-                if !save(&mut field, &document.path).await? {
+                let file = tokio::fs::File::create(&document.path).await?;
+                if !crate::app::upload::save(&mut field, file).await? {
                     return Ok(Err(UploadProblem::Document(DocumentProblem::TooLarge)));
                 }
                 received = Some((document, name));
@@ -670,20 +645,6 @@ async fn receive(
     Ok(received
         .map(|(document, name)| (document, name, engine))
         .ok_or(UploadProblem::Document(DocumentProblem::Missing)))
-}
-
-async fn save(field: &mut Field<'_>, path: &std::path::Path) -> Result<bool> {
-    let mut file = tokio::fs::File::create(path).await?;
-    let mut size = 0;
-    while let Some(chunk) = field.chunk().await? {
-        size += chunk.len() as u64;
-        if size > MAX_UPLOAD_BYTES {
-            return Ok(false);
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(true)
 }
 
 #[route(GET "./document.txt")]

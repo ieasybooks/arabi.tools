@@ -1,6 +1,7 @@
 //! What pages tell search engines and link previews.
 
-use serde_json::Value;
+use crate::i18n::Locale;
+use serde_json::{Value, json};
 use topcoat::{
     context::Cx,
     router::{
@@ -21,6 +22,46 @@ pub struct PageMeta {
 }
 
 impl PageMeta {
+    /// Only the public tool page is indexed. Its job pages share the title and stay private.
+    pub fn tool(
+        cx: &Cx,
+        locale: Locale,
+        origin: &str,
+        page_path: &str,
+        name: &str,
+        description: String,
+        category: &str,
+    ) -> Option<Self> {
+        let path = uri(cx).path();
+        let title = locale.page_title(name);
+        if path != page_path {
+            return path
+                .strip_prefix(page_path)
+                .filter(|rest| rest.starts_with('/'))
+                .map(|_| Self::private(title, description));
+        }
+        let structured_data = json!({
+            "@context": "https://schema.org",
+            "@type": "WebApplication",
+            "name": name,
+            "url": format!("{origin}{page_path}"),
+            "description": description,
+            "inLanguage": locale.code(),
+            "applicationCategory": category,
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript",
+            "isAccessibleForFree": true,
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "isPartOf": {"@type": "WebSite", "name": locale.text().site_name, "url": format!("{origin}/")},
+        });
+        Some(Self {
+            title,
+            description,
+            index: true,
+            structured_data: Some(structured_data),
+        })
+    }
+
     /// A page that search engines should leave out, such as a job's page.
     pub fn private(title: String, description: String) -> Self {
         Self {

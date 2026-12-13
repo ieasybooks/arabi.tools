@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use serde::Deserialize;
-use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
     context::{Cx, context},
@@ -11,10 +10,7 @@ use topcoat::{
     icon::icon,
     router::{
         StatusCode,
-        content::{
-            Form, Json,
-            multipart::{Field, Multipart},
-        },
+        content::{Form, Json, multipart::Multipart},
         error::{RouterErrorExt, not_found, see_other},
         href, module_param, page,
         request::headers,
@@ -27,8 +23,8 @@ use topcoat::{
 
 use super::{COOKIE, Reply, error, rejected, unavailable};
 use crate::tools::diacritization::{
-    Diacritization, Document, DocumentKind, MAX_UPLOAD_BYTES, Model, Problem, SubmitError,
-    UploadedDocument, download_name,
+    Diacritization, Document, DocumentKind, Model, Problem, SubmitError, UploadedDocument,
+    download_name,
 };
 use crate::{
     app::{diacritize, download::stream_file},
@@ -47,7 +43,11 @@ pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let exists = context::<Diacritization>(cx).queue.contains(&id);
     Ok(view! {
-        diacritize::tool_hero(locale: locale, lead: false)
+        crate::app::tool_hero(
+            locale: locale,
+            name: locale.text().diacritization.name,
+            lead: None
+        )
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
@@ -103,20 +103,9 @@ async fn job_status(
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.into(),
         Status::Cancelled(CancelReason::User) => locale.text().cancelled_user.into(),
     };
-    let (state, state_icon) = match &status {
-        Status::Reserved | Status::Waiting { .. } => ("waiting", Some(icons::WAITING)),
-        Status::Running { .. } => ("running", None),
-        Status::Done(_) => ("done", Some(icons::DONE)),
-        Status::Cancelled(CancelReason::User) => ("cancelled", None),
-        Status::Failed | Status::Cancelled(_) => ("failed", Some(icons::FAILED)),
-    };
-    let phase = match &status {
-        Status::Reserved => "reserved",
-        Status::Waiting { .. } => "queued",
-        Status::Running { .. } => "processing",
-        Status::Done(_) => "completed",
-        Status::Cancelled(CancelReason::User) => "cancelled",
-        Status::Failed | Status::Cancelled(_) => "failed",
+    let (phase, state, state_icon) = match &status {
+        Status::Cancelled(CancelReason::User) => ("cancelled", "cancelled", None),
+        _ => crate::workspace::job_state(&status),
     };
     let percent = match &status {
         Status::Running { percent, .. } => Some(*percent),
@@ -252,7 +241,7 @@ struct TextSubmission {
     text: String,
 }
 
-#[route(POST "./text", with(crate::app::TEXT_LIMIT))]
+#[route(POST "./text", with(crate::app::upload::TEXT_LIMIT))]
 pub(super) async fn submit_text(
     cx: &Cx,
     Form(input): Form<TextSubmission>,
@@ -283,7 +272,7 @@ pub(super) async fn submit_text(
     })
 }
 
-#[route(POST "./document", with(crate::app::upload_limit()))]
+#[route(POST "./document", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let tool = context::<Diacritization>(cx);
     if !tool.is_available() {
@@ -353,15 +342,10 @@ async fn receive(
                 if model.is_some() {
                     return Ok(Err(Problem::WrongType));
                 }
-                // Model identifiers are short; never collect an arbitrary multipart field.
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    if bytes.len() + chunk.len() > 32 {
-                        return Ok(Err(Problem::WrongType));
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                model = Some(String::from_utf8(bytes).unwrap_or_default());
+                let Some(value) = crate::app::upload::model(&mut field).await? else {
+                    return Ok(Err(Problem::WrongType));
+                };
+                model = Some(value);
             }
             Some("file") => {
                 if received.is_some() {
@@ -372,7 +356,8 @@ async fn receive(
                     Ok(document) => document,
                     Err(problem) => return Ok(Err(problem)),
                 };
-                if !save(&mut field, &document.path).await? {
+                let file = tokio::fs::File::create(&document.path).await?;
+                if !crate::app::upload::save(&mut field, file).await? {
                     return Ok(Err(Problem::TooLarge));
                 }
                 received = Some((document, name));
@@ -385,20 +370,6 @@ async fn receive(
         .ok_or(Problem::Missing))
 }
 
-async fn save(field: &mut Field<'_>, path: &std::path::Path) -> Result<bool> {
-    let mut file = tokio::fs::File::create(path).await?;
-    let mut size = 0;
-    while let Some(chunk) = field.chunk().await? {
-        size += chunk.len() as u64;
-        if size > MAX_UPLOAD_BYTES {
-            return Ok(false);
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(true)
-}
-
 pub(in crate::app::diacritize) fn owns_job(cx: &Cx, id: &JobId) -> bool {
     signed_cookies(cx)
         .get(COOKIE)
@@ -407,7 +378,7 @@ pub(in crate::app::diacritize) fn owns_job(cx: &Cx, id: &JobId) -> bool {
         == Some(id)
 }
 
-#[route(POST "./cancel", with(crate::app::TEXT_LIMIT))]
+#[route(POST "./cancel", with(crate::app::upload::TEXT_LIMIT))]
 pub(in crate::app::diacritize) async fn cancel(cx: &Cx) -> Result<Response> {
     let id = id(cx)?;
     if !owns_job(cx, id) {

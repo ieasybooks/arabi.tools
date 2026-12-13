@@ -376,6 +376,7 @@ fn keep_minutes() -> u64 {
 
 /// Fixed text of the whole site.
 pub struct Text {
+    pub all_tools: &'static str,
     /// This language's name, written in it, for the language switch.
     pub name: &'static str,
     /// The site's name in this language.
@@ -489,7 +490,6 @@ pub struct TranscriptionText {
     pub output_formats: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    pub all_tools: &'static str,
     pub transcript_title: &'static str,
     pub file_label: &'static str,
     pub choose_file: &'static str,
@@ -527,7 +527,6 @@ pub struct OcrText {
     pub description: &'static str,
     pub input_formats: &'static str,
     pub output_formats: &'static str,
-    pub all_tools: &'static str,
     pub model: &'static str,
     pub drive: &'static str,
     pub waraqa: &'static str,
@@ -606,7 +605,6 @@ pub struct DiacritizationText {
     pub description: &'static str,
     pub input_formats: &'static str,
     pub output_formats: &'static str,
-    pub all_tools: &'static str,
     pub input_mode: &'static str,
     pub text_mode: &'static str,
     pub document_mode: &'static str,
@@ -665,6 +663,7 @@ pub struct DiacritizationText {
 // Preserve the requested Arabic model spelling and its combining-mark order.
 #[allow(clippy::unicode_not_nfc)]
 static AR: Text = Text {
+    all_tools: "كل الأدوات",
     name: "العربية",
     site_name: "أدوات العربية",
     home_label: "الصفحة الرئيسية",
@@ -760,7 +759,6 @@ static AR: Text = Text {
         description: "أضف التشكيل إلى نص عربي أو مستند TXT أو DOCX، باستخدام شكِّلها أو CATT.",
         input_formats: "نص · TXT · DOCX",
         output_formats: "نص مشكول · TXT · DOCX",
-        all_tools: "كل الأدوات",
         input_mode: "طريقة الإدخال",
         text_mode: "نص",
         document_mode: "مستند",
@@ -818,7 +816,6 @@ static AR: Text = Text {
         output_formats: "TXT · SRT",
         name: "تفريغ الصوت",
         description: "حوّل تسجيلات MP3 وM4A إلى نص مكتوب وملف ترجمة SRT.",
-        all_tools: "كل الأدوات",
         transcript_title: "النص",
         file_label: "الملف الصوتي",
         choose_file: "اختر ملفًا صوتيًا، أو اسحبه وأفلته هنا",
@@ -883,7 +880,6 @@ static AR: Text = Text {
         description: "حوّل ملفات PDF وصور JPG وPNG إلى نص قابل للتحرير باستخدام Google Drive أو ورقة، ونزّله بصيغ TXT وDOCX وJSON.",
         input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
-        all_tools: "كل الأدوات",
         model: "النموذج",
         drive: "Google Drive",
         waraqa: "ورقة",
@@ -925,6 +921,7 @@ static AR: Text = Text {
 // Preserve the requested Arabic model spelling and its combining-mark order.
 #[allow(clippy::unicode_not_nfc)]
 static EN: Text = Text {
+    all_tools: "All tools",
     name: "English",
     site_name: "arabi.tools",
     home_label: "Homepage",
@@ -1020,7 +1017,6 @@ static EN: Text = Text {
         description: "Add diacritics to Arabic text or a TXT or DOCX document using شكِّلها or CATT.",
         input_formats: "Text · TXT · DOCX",
         output_formats: "Diacritized text · TXT · DOCX",
-        all_tools: "All tools",
         input_mode: "Input method",
         text_mode: "Text",
         document_mode: "Document",
@@ -1078,7 +1074,6 @@ static EN: Text = Text {
         output_formats: "TXT · SRT",
         name: "Audio transcription",
         description: "Turn MP3 and M4A recordings into text and SRT subtitles.",
-        all_tools: "All tools",
         transcript_title: "Transcript",
         file_label: "Audio file",
         choose_file: "Choose an audio file, or drop it here",
@@ -1143,7 +1138,6 @@ static EN: Text = Text {
         description: "Turn PDFs and JPG or PNG images into editable text using Google Drive or Waraqa, with TXT, DOCX and JSON downloads.",
         input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
-        all_tools: "All tools",
         model: "Model",
         drive: "Google Drive",
         waraqa: "Waraqa",

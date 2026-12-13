@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use tempfile::TempPath;
-use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
     context::{Cx, context},
@@ -30,8 +29,7 @@ use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
 use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
 use crate::tools::transcription::{
-    AudioProblem, MAX_UPLOAD_BYTES, Transcript, Transcription, check_audio, download_name,
-    has_accepted_extension,
+    AudioProblem, Transcript, Transcription, check_audio, download_name, has_accepted_extension,
 };
 
 module_param!(pub id: JobId else not_found);
@@ -51,7 +49,11 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
         <script src=(SEARCH_SCRIPT) defer=(true)></script>
         <script src=(COPY_SCRIPT) defer=(true)></script>
         <script src=(transcribe::REVIEW_SCRIPT) defer=(true)></script>
-        transcribe::tool_hero(locale: locale, lead: false)
+        crate::app::tool_hero(
+            locale: locale,
+            name: locale.text().transcription.name,
+            lead: None
+        )
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
@@ -98,19 +100,7 @@ async fn job_status(
         Status::Cancelled(CancelReason::Unwatched) => text.cancelled_unwatched.to_owned(),
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.to_owned(),
     };
-    let phase = match &status {
-        Status::Reserved => "reserved",
-        Status::Waiting { .. } => "queued",
-        Status::Running { .. } => "processing",
-        Status::Done(_) => "completed",
-        Status::Failed | Status::Cancelled(_) => "failed",
-    };
-    let (state, state_icon) = match &status {
-        Status::Reserved | Status::Waiting { .. } => ("waiting", Some(icons::WAITING)),
-        Status::Running { .. } => ("running", None),
-        Status::Done(_) => ("done", Some(icons::DONE)),
-        Status::Failed | Status::Cancelled(_) => ("failed", Some(icons::FAILED)),
-    };
+    let (phase, state, state_icon) = crate::workspace::job_state(&status);
     let percent = match status {
         Status::Running { percent, .. } => Some(percent),
         _ => None,
@@ -412,7 +402,7 @@ mod review_tests {
 }
 
 /// Resolves an uncertain upload without releasing receiving or accepted work.
-#[route(POST "./recover", with(crate::app::upload_limit()))]
+#[route(POST "./recover", with(crate::app::upload::limit()))]
 pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
     crate::workspace::private_response(cx);
     let retry = context::<Transcription>(cx).queue.recover_upload(id(cx)?);
@@ -420,7 +410,7 @@ pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
 }
 
 /// Receives the file for a reserved job and queues the job.
-#[route(POST "./audio", with(crate::app::upload_limit()))]
+#[route(POST "./audio", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let locale = Locale::of(cx);
     let transcription = context::<Transcription>(cx);
@@ -507,17 +497,8 @@ async fn save(field: &mut Field<'_>) -> Result<Option<TempPath>> {
         .prefix("upload-")
         .tempfile()?
         .into_parts();
-    let mut file = tokio::fs::File::from_std(file);
-    let mut size = 0;
-    while let Some(chunk) = field.chunk().await? {
-        size += chunk.len() as u64;
-        if size > MAX_UPLOAD_BYTES {
-            return Ok(None);
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(Some(path))
+    let saved = crate::app::upload::save(field, tokio::fs::File::from_std(file)).await?;
+    Ok(saved.then_some(path))
 }
 
 #[route(GET "./transcript.txt")]
