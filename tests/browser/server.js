@@ -24,6 +24,7 @@ const child = spawn(resolve(target, binary), mode === "mock" ? ["9804"] : [], {
     MOCK_WIT_DELAY_MS: "750",
     HOST: "127.0.0.1",
     PORT: "3205",
+    MOCK_SITE_PORT: "3204",
     WIT_API_URL: "http://127.0.0.1:9804",
     WIT_TOKENS_AR: "dev",
   },
