@@ -80,7 +80,8 @@ pub(super) async fn reserve(
     })
 }
 
-/// Remembers only a job accepted in this browser, never one found by client address.
+/// Issue the cancellation cookie only at reservation. A delayed submission
+/// response must not replace the cookie for a newer job.
 fn remember(cx: &Cx, id: &JobId) {
     signed_cookies(cx).add(cookie! {
         COOKIE = id.to_string();

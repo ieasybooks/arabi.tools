@@ -25,7 +25,7 @@ use topcoat::{
     view::{View, component, view},
 };
 
-use super::{COOKIE, Reply, error, rejected, remember, unavailable};
+use super::{COOKIE, Reply, error, rejected, unavailable};
 use crate::tools::diacritization::{
     Diacritization, Document, DocumentKind, MAX_UPLOAD_BYTES, Model, Problem, SubmitError,
     UploadedDocument, download_name,
@@ -333,7 +333,6 @@ fn problem_reply(cx: &Cx, problem: Problem) -> (StatusCode, Json<Reply>) {
 }
 
 fn accepted(cx: &Cx, id: &JobId) -> (StatusCode, Json<Reply>) {
-    remember(cx, id);
     (
         StatusCode::OK,
         Json(Reply::Next {
