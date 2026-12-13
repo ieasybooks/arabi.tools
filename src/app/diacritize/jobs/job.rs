@@ -1,6 +1,6 @@
 //! One diacritization job: submission, live status, cancellation, and streamed files.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -21,8 +21,8 @@ use topcoat::{
         response::{IntoResponse, Response},
         route,
     },
-    runtime::{connected, shard},
-    view::{View, ViewExt, component, emit, live, view},
+    runtime::shard,
+    view::{View, component, view},
 };
 
 use super::{COOKIE, Reply, error, rejected, remember, unavailable};
@@ -40,14 +40,12 @@ use crate::{
 
 module_param!(pub id: JobId, error = not_found);
 
-const HEARTBEAT: Duration = Duration::from_secs(30);
-
 #[page]
 pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
     crate::workspace::private_response(cx);
     let id = path_param::<Id>(cx)?.clone();
     let locale = Locale::of(cx);
-    let exists = app_context::<Diacritization>(cx).queue.watch(&id).is_some();
+    let exists = app_context::<Diacritization>(cx).queue.contains(&id);
     Ok(view! {
         diacritize::tool_hero(locale: locale, lead: false)
         <section class="workspace">
@@ -72,43 +70,11 @@ pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
 /// A job link is the existing read capability. Cancellation stays on its HTTP route.
 #[shard("/diacritize/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
-    crate::workspace::private_response(cx);
     let locale = Locale::of(cx);
-    let id = if job.is_empty() {
-        None
-    } else {
-        Some(job.parse::<JobId>().map_err(|_| not_found())?)
-    };
-    Ok(view! {
-        cx =>
-        if let Some(id) = id {
-            (live! {
-                let Some(mut watch) = app_context::<Diacritization>(cx).queue.watch(&id) else {
-                    return emit! {
-                        <div data-job-id=(id.to_string()) data-phase="missing">
-                            <p class="status">(locale.text().workspace.missing)</p>
-                        </div>
-                    };
-                };
-                loop {
-                    let status = watch.status();
-                    let finished = status.is_finished();
-                    let token = emit! {
-                        job_status(locale: locale, id: id.clone(), status: status)
-                    }?;
-                    if finished || !connected(cx) {
-                        drop(watch);
-                        break Ok(token);
-                    }
-                    tokio::select! {
-                        changed = watch.changed() => if !changed { break Ok(token); },
-                        () = tokio::time::sleep(HEARTBEAT) => {}
-                    }
-                }
-            })
-        }
-    }
-    .boxed())
+    let queue = &app_context::<Diacritization>(cx).queue;
+    crate::workspace::observe(cx, &job, queue, move |id, status| {
+        view! { cx => job_status(locale: locale, id: id, status: status) }
+    })
 }
 
 #[component]

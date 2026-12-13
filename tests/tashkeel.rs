@@ -638,3 +638,16 @@ async fn terminal_workspace_observer_releases_the_disk_result_while_socket_stays
     drop(socket);
     app.stop().await
 }
+
+#[tokio::test]
+async fn workspace_observer_reports_a_dropped_upload() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let result = runtime::assert_dropped_upload_missing(
+        &app,
+        &app.diacritization.queue,
+        "/diacritize/observe",
+    )
+    .await;
+    app.stop().await?;
+    result
+}

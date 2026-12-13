@@ -1,24 +1,84 @@
 //! Shared browser workspace controls. Tool shards retain their own queue contracts.
 
+use std::time::Duration;
+
 use topcoat::{
     Result,
     asset::{Asset, asset},
     context::Cx,
     icon::{IconData, icon},
     router::{
+        error::not_found,
         header::{CACHE_CONTROL, HeaderValue},
         response::response_headers,
     },
-    runtime::{Event, Signal},
-    view::{View, component, view},
+    runtime::{Event, Signal, connected},
+    view::{BoxView, View, ViewExt, component, emit, live, view},
 };
 
-use crate::icons;
+use crate::{
+    i18n::Locale,
+    icons,
+    queue::{JobId, Queue, Status, Watch},
+};
 
 pub(crate) const SCRIPT: Asset = asset!("./app/workspace.js");
 
 pub(crate) fn private_response(cx: &Cx) {
     response_headers(cx).append(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+}
+
+/// Keep idle connections open and refresh the browser's observation deadline.
+const HEARTBEAT: Duration = Duration::from_secs(30);
+
+/// The workspace starts with an empty job signal and clears it after each terminal update.
+pub(crate) fn observe<'a, R: Send + Sync + 'static, V: View + 'a>(
+    cx: &'a Cx,
+    job: &str,
+    queue: &Queue<R>,
+    render: impl Fn(JobId, Status<R>) -> V + Send + 'a,
+) -> Result<BoxView<'a>> {
+    private_response(cx);
+    if job.is_empty() {
+        return Ok(().boxed());
+    }
+    let id = job.parse::<JobId>().map_err(|_| not_found())?;
+    let watch = queue.watch(&id);
+    Ok(live_job(cx, id, watch, render))
+}
+
+/// Render a job until it finishes or disappears. An upload that never reaches
+/// submission can lose its reservation before or after the first emission.
+pub(crate) fn live_job<'a, R: Send + Sync + 'static, V: View + 'a>(
+    cx: &'a Cx,
+    id: JobId,
+    watch: Option<Watch<R>>,
+    render: impl Fn(JobId, Status<R>) -> V + Send + 'a,
+) -> BoxView<'a> {
+    live! {
+        cx =>
+        if let Some(mut watch) = watch {
+            loop {
+                let status = watch.status();
+                let finished = status.is_finished();
+                let token = emit! { (render(id.clone(), status).boxed()) }?;
+                if finished || !connected(cx) {
+                    drop(watch);
+                    return Ok(token);
+                }
+                tokio::select! {
+                    changed = watch.changed() => if !changed { break; },
+                    () = tokio::time::sleep(HEARTBEAT) => {}
+                }
+            }
+        }
+        emit! {
+            <div data-job-id=(id.to_string()) data-phase="missing">
+                <p class="status">(Locale::of(cx).text().workspace.missing)</p>
+            </div>
+        }
+    }
+    .boxed()
 }
 
 /// A documented DOM event updates the signal; the bound acknowledgement lets a

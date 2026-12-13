@@ -1,7 +1,6 @@
 //! One transcription job: its upload, its live status page and its downloads.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
@@ -16,11 +15,11 @@ use topcoat::{
             Json,
             multipart::{Field, Multipart},
         },
-        error::{RouterErrorExt, not_found},
+        error::RouterErrorExt,
         href, module_param, page, path_param, route,
     },
-    runtime::{connected, shard},
-    view::{View, ViewExt, component, emit, live, view},
+    runtime::shard,
+    view::{View, component, view},
 };
 
 use super::{COOKIE, Reply, rejected};
@@ -37,15 +36,19 @@ use crate::tools::transcription::{
 
 module_param!(pub id: JobId, error = not_found);
 
-/// How often an idle status page is sent again, so proxies keep its connection open.
-const HEARTBEAT: Duration = Duration::from_secs(30);
-
 #[page]
 pub(super) async fn page(cx: &Cx) -> Result<impl View> {
     let id = path_param::<Id>(cx)?.clone();
     let locale = Locale::of(cx);
     crate::workspace::private_response(cx);
-    let exists = app_context::<Transcription>(cx).queue.watch(&id).is_some();
+    let watch = app_context::<Transcription>(cx).queue.watch(&id);
+    let exists = watch.is_some();
+    let updates = crate::workspace::live_job(cx, id, watch, move |id, status| {
+        view! {
+            cx =>
+            job_status(locale: locale, id: id, status: status, embedded: false)
+        }
+    });
     Ok(view! {
         <script src=(SEARCH_SCRIPT) defer=(true)></script>
         <script src=(COPY_SCRIPT) defer=(true)></script>
@@ -54,34 +57,7 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
-                    (live! {
-                        let mut watch = app_context::<Transcription>(cx)
-                            .queue
-                            .watch(&id)
-                            .ok_or_not_found()?;
-                        loop {
-                            let status = watch.status();
-                            let finished = status.is_finished();
-                            let token = emit! {
-                                job_status(
-                                    locale: locale,
-                                    id: id.clone(),
-                                    status: status,
-                                    embedded: false
-                                )
-                            }?;
-                            if finished || !connected(cx) {
-                                drop(watch);
-                                break Ok(token);
-                            }
-                            tokio::select! {
-                            changed = watch.changed() => if !changed {
-                                break Ok(token);
-                            },
-                            () = tokio::time::sleep(HEARTBEAT) => {}
-                        }
-                        }
-                    })
+                    (updates)
                 } else {
                     (StatusCode::NOT_FOUND)
                     <p class="notice">(locale.text().workspace.missing)</p>
@@ -98,48 +74,14 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
 /// A job link is the existing read capability. The shard observes it without starting another job.
 #[shard("/transcribe/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
-    crate::workspace::private_response(cx);
     let locale = Locale::of(cx);
-    let id = if job.is_empty() {
-        None
-    } else {
-        Some(job.parse::<JobId>().map_err(|_| not_found())?)
-    };
-    Ok(view! {
-        cx =>
-        if let Some(id) = id {
-            (live! {
-                let Some(mut watch) = app_context::<Transcription>(cx).queue.watch(&id) else {
-                    return emit! {
-                        <div data-job-id=(id.to_string()) data-phase="missing">
-                            <p class="status">(locale.text().workspace.missing)</p>
-                        </div>
-                    };
-                };
-                loop {
-                    let status = watch.status();
-                    let finished = status.is_finished();
-                    let token = emit! {
-                        job_status(
-                            locale: locale,
-                            id: id.clone(),
-                            status: status,
-                            embedded: true
-                        )
-                    }?;
-                    if finished || !connected(cx) {
-                        drop(watch);
-                        break Ok(token);
-                    }
-                    tokio::select! {
-                        changed = watch.changed() => if !changed { break Ok(token); },
-                        () = tokio::time::sleep(HEARTBEAT) => {}
-                    }
-                }
-            })
+    let queue = &app_context::<Transcription>(cx).queue;
+    crate::workspace::observe(cx, &job, queue, move |id, status| {
+        view! {
+            cx =>
+            job_status(locale: locale, id: id, status: status, embedded: true)
         }
-    }
-    .boxed())
+    })
 }
 
 #[component]

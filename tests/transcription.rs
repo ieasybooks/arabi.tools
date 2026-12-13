@@ -1365,3 +1365,16 @@ async fn workspace_terminal_observer_does_not_retain_a_transcript_after_expiry()
     drop(socket);
     app.stop().await
 }
+
+#[tokio::test]
+async fn workspace_observer_reports_a_dropped_upload() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let result = runtime::assert_dropped_upload_missing(
+        &app,
+        &app.transcription.queue,
+        "/transcribe/observe",
+    )
+    .await;
+    app.stop().await?;
+    result
+}
