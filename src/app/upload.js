@@ -175,8 +175,6 @@
       }
       observer.begin();
       state.job = null;
-      const language = document.querySelector('.language-switch input[name=back]');
-      if (language) language.value = location.pathname;
       transition('failed');
       showError(form.dataset.failed);
     }
@@ -252,6 +250,8 @@
           observer.watch(state.job, file, false);
           void recoverUpload();
         } else {
+          observer.begin();
+          state.job = null;
           transition('failed');
         }
         showError(failure?.error || form.dataset.failed, failure?.job || state.job?.next);

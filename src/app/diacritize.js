@@ -283,7 +283,11 @@
         }
         if (!current(run) || state.phase === 'cancelled') return;
         if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null, false);
-        else if (!cancellationPending()) transition('failed');
+        else if (!cancellationPending()) {
+          observer.begin();
+          state.job = null;
+          transition('failed');
+        }
         // A pending or unconfirmed cancellation keeps its own message.
         if (!cancellationPending()) showError(failure?.error || form.dataset.failed, failure?.job || state.job?.next);
       }

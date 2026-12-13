@@ -113,6 +113,8 @@
     const keepOpen = root.querySelector('.upload-progress .keep-open');
     const lifetime = new AbortController();
     let jobId = null;
+    const language = document.querySelector('.language-switch input[name=back]');
+    let resultPath = location.pathname;
     let resultId = output.querySelector('[data-result]')?.dataset.jobId;
     let desired = '';
     let ended = false;
@@ -156,6 +158,7 @@
       if (result) {
         if (resultId !== jobId) release(resultId);
         resultId = jobId;
+        resultPath = back.pathname;
         output.replaceChildren(result);
         if (previous) previous.hidden = true;
         if (view) view.hidden = false;
@@ -200,7 +203,6 @@
     }, { signal: lifetime.signal });
     const recover = reply => {
       if (back) { back.href = reply.next; back.hidden = false; }
-      const language = document.querySelector('.language-switch input[name=back]');
       if (language) language.value = reply.next;
     };
     function markPrevious(isCurrent) {
@@ -220,7 +222,8 @@
         rememberActive(null);
         if (keepOpen) keepOpen.hidden = true;
         if (jobId !== resultId) release(jobId);
-        if (back) back.hidden = true; // Until the next job has a link of its own.
+        if (back) back.hidden = true;
+        if (language) language.value = resultPath;
         jobId = null;
         desired = '';
         ended = false;

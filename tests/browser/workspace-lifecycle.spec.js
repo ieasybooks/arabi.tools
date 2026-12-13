@@ -600,3 +600,27 @@ for (const language of ['ar', 'en']) {
     }
   });
 }
+
+for (const tool of ['transcribe', 'ocr', 'diacritize']) {
+  for (const language of ['ar', 'en']) {
+    test(`${tool} drops recovery links to rejected uploads in ${language}`, async ({ page }) => {
+      await locale(page, tool, language);
+      const text = tool === 'diacritize';
+      const input = page.locator('form [name=file]');
+      if (text) {
+        await page.locator('#source-text').fill('العربية');
+        await page.locator('[type=submit][data-mode=text]').click();
+        await expect(page.locator('#diacritized-text')).toBeVisible();
+        await page.locator('[name=input_mode][value=document]').check();
+      }
+      const back = page.locator('.language-switch [name=back]');
+      const previous = await back.inputValue();
+      const name = text ? 'bad.txt' : tool === 'ocr' ? 'bad.png' : 'bad.mp3';
+      await input.setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from([255]) });
+      await page.locator('[data-workspace] [type=submit]:visible').first().click();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(back).toHaveValue(previous, { timeout: 1500 });
+      await expect(page.locator('.return-to-job')).toBeHidden();
+    });
+  }
+}
