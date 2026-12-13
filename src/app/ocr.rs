@@ -6,7 +6,7 @@ use serde_json::json;
 use topcoat::{
     Result,
     asset::{Asset, asset},
-    context::{Cx, app_context},
+    context::{Cx, context},
     icon::icon,
     router::{
         href, page,
@@ -35,7 +35,7 @@ const KINDS: &[FileKind] = &[FileKind::Document, FileKind::Image];
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = &locale.text().ocr;
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     Ok(view! {
         tool_hero(locale: locale, lead: true)
         <section class="workspace">
@@ -83,7 +83,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
     let workspace = &locale.text().workspace;
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     let all_available = Engine::ALL
         .into_iter()
         .all(|engine| ocr.engine_available(engine));
@@ -171,7 +171,7 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
 #[component]
 async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     Ok(view! {
         <fieldset class="model-choice">
             <legend class="visually-hidden">(text.model)</legend>
@@ -238,7 +238,7 @@ pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
 /// The tool's title, with a link back to the list of tools and, on the upload page, its
 /// description.
 #[component]
-pub(crate) async fn tool_hero(locale: Locale, lead: bool) -> Result<impl View> {
+pub(crate) async fn tool_hero(cx: &Cx, locale: Locale, lead: bool) -> Result<impl View> {
     let text = locale.text();
     Ok(view! {
         <section class="tool-hero">

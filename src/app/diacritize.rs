@@ -1,12 +1,13 @@
 //! Arabic text and document diacritization.
 
 mod jobs;
+use self::jobs::job::id;
 
 use serde_json::json;
 use topcoat::{
     Result,
     asset::{Asset, asset},
-    context::{Cx, app_context},
+    context::{Cx, context},
     icon::icon,
     router::{
         href, page,
@@ -32,7 +33,7 @@ const KINDS: &[FileKind] = &[FileKind::Document];
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = &locale.text().diacritization;
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     Ok(view! {
         tool_hero(locale: locale, lead: true)
         <section class="workspace">
@@ -115,7 +116,7 @@ pub(super) async fn editor(
     locale: Locale,
     initial: Option<crate::queue::JobId>,
 ) -> Result<impl View> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     let document = initial.as_ref().and_then(|id| tool.queue.result(id));
     let source = document
         .as_ref()
@@ -132,11 +133,11 @@ pub(super) async fn editor(
         .map_or_else(String::new, ToString::to_string);
     let initial_url = initial
         .as_ref()
-        .map(|id| href!(jobs::job::page, jobs::job::Id(id.clone())).resolve(cx));
+        .map(|id| href!(jobs::job::page, id: id.clone()).resolve(cx));
     let cancel_url = initial
         .as_ref()
         .filter(|id| jobs::job::owns_job(cx, id))
-        .map(|id| href!(jobs::job::cancel, jobs::job::Id(id.clone())).resolve(cx));
+        .map(|id| href!(jobs::job::cancel, id: id.clone()).resolve(cx));
     let job = signal(cx, || initial_job.clone());
     let restore_source = initial.is_some() && document.is_none();
     drop(document);
@@ -178,6 +179,7 @@ pub(super) async fn editor(
 
 #[component]
 async fn input_form(
+    cx: &Cx,
     locale: Locale,
     source: String,
     model: Model,
@@ -272,7 +274,7 @@ async fn input_form(
 /// The text: a borderless field under the tabs, with a small line at its foot: while the text
 /// already has diacritics, a note that they will be replaced, then the character count.
 #[component]
-async fn text_input(locale: Locale, source: String) -> Result<impl View> {
+async fn text_input(cx: &Cx, locale: Locale, source: String) -> Result<impl View> {
     let text = &locale.text().diacritization;
     let count = source.chars().count();
     let marked = has_marks(&source);
@@ -331,7 +333,7 @@ fn has_marks(text: &str) -> bool {
 }
 
 #[component]
-async fn document_input(locale: Locale) -> Result<impl View> {
+async fn document_input(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().diacritization;
     Ok(view! {
         <div id="diacritize-document-panel" class="diacritize-panel" hidden=(true)>
@@ -355,7 +357,7 @@ async fn document_input(locale: Locale) -> Result<impl View> {
 
 /// What to diacritize: plain underline tabs across the top of the input panel.
 #[component]
-async fn mode_tabs(locale: Locale) -> Result<impl View> {
+async fn mode_tabs(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().diacritization;
     Ok(view! {
         <fieldset class="diacritize-top diacritize-modes">
@@ -390,7 +392,7 @@ async fn mode_tabs(locale: Locale) -> Result<impl View> {
 #[component]
 async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View> {
     let text = &locale.text().diacritization;
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     let shakkelha = tool.model_available(Model::Shakkelha);
     let catt = tool.model_available(Model::Catt);
     Ok(view! {
@@ -426,7 +428,7 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
 }
 
 #[component]
-pub(super) async fn tool_hero(locale: Locale, lead: bool) -> Result<impl View> {
+pub(super) async fn tool_hero(cx: &Cx, locale: Locale, lead: bool) -> Result<impl View> {
     let text = &locale.text().diacritization;
     Ok(view! {
         <section class="tool-hero">

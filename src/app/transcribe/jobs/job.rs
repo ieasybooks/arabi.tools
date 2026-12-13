@@ -6,8 +6,8 @@ use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
-    context::{Cx, app_context},
-    cookie::{Cookies, cookie, cookies, time},
+    context::{Cx, context},
+    cookie::{Cookie, Cookies, SameSite, cookies, time},
     icon::icon,
     router::{
         StatusCode,
@@ -16,7 +16,7 @@ use topcoat::{
             multipart::{Field, Multipart},
         },
         error::RouterErrorExt,
-        href, module_param, page, path_param, route,
+        href, module_param, page, route,
     },
     runtime::shard,
     view::{View, component, view},
@@ -34,20 +34,17 @@ use crate::tools::transcription::{
     has_accepted_extension,
 };
 
-module_param!(pub id: JobId, error = not_found);
+module_param!(pub id: JobId else not_found);
 
 #[page]
 pub(super) async fn page(cx: &Cx) -> Result<impl View> {
-    let id = path_param::<Id>(cx)?.clone();
+    let id = id(cx)?.clone();
     let locale = Locale::of(cx);
     crate::workspace::private_response(cx);
-    let watch = app_context::<Transcription>(cx).queue.watch(&id);
+    let watch = context::<Transcription>(cx).queue.watch(&id);
     let exists = watch.is_some();
     let updates = crate::workspace::live_job(cx, id, watch, move |id, status| {
-        view! {
-            cx =>
-            job_status(locale: locale, id: id, status: status, embedded: false)
-        }
+        view! { job_status(locale: locale, id: id, status: status, embedded: false) }
     });
     Ok(view! {
         <script src=(SEARCH_SCRIPT) defer=(true)></script>
@@ -75,17 +72,15 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
 #[shard("/transcribe/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
     let locale = Locale::of(cx);
-    let queue = &app_context::<Transcription>(cx).queue;
+    let queue = &context::<Transcription>(cx).queue;
     crate::workspace::observe(cx, &job, queue, move |id, status| {
-        view! {
-            cx =>
-            job_status(locale: locale, id: id, status: status, embedded: true)
-        }
+        view! { job_status(locale: locale, id: id, status: status, embedded: true) }
     })
 }
 
 #[component]
 async fn job_status(
+    cx: &Cx,
     locale: Locale,
     id: JobId,
     status: Status<Transcript>,
@@ -211,11 +206,11 @@ async fn result(
     let downloads = vec![
         DownloadLink {
             label: text.download_text,
-            href: href!(download_text, Id(id.clone())).resolve(cx),
+            href: href!(download_text, id: id.clone()).resolve(cx),
         },
         DownloadLink {
             label: text.download_srt,
-            href: href!(download_srt, Id(id.clone())).resolve(cx),
+            href: href!(download_srt, id: id.clone()).resolve(cx),
         },
     ];
     Ok(view! {
@@ -295,7 +290,11 @@ async fn result(
 /// The start of the toolbar: the timestamps switch, then the cue picker, each cue named by its
 /// short start time.
 #[component]
-async fn reading_controls(locale: Locale, transcript: Arc<Transcript>) -> Result<impl View> {
+async fn reading_controls(
+    cx: &Cx,
+    locale: Locale,
+    transcript: Arc<Transcript>,
+) -> Result<impl View> {
     let text = &locale.text().review;
     Ok(view! {
         <div class="transcript-actions" data-transcript-controls=(true) hidden=(true)>
@@ -413,21 +412,19 @@ mod review_tests {
 }
 
 /// Resolves an uncertain upload without releasing receiving or accepted work.
-#[route(POST "./recover")]
+#[route(POST "./recover", with(crate::app::upload_limit()))]
 pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
     crate::workspace::private_response(cx);
-    let retry = app_context::<Transcription>(cx)
-        .queue
-        .recover_upload(path_param::<Id>(cx)?);
+    let retry = context::<Transcription>(cx).queue.recover_upload(id(cx)?);
     Ok(Json(Reply::Recovery { retry }))
 }
 
 /// Receives the file for a reserved job and queues the job.
-#[route(POST "./audio")]
+#[route(POST "./audio", with(crate::app::upload_limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let locale = Locale::of(cx);
-    let transcription = app_context::<Transcription>(cx);
-    let id = path_param::<Id>(cx)?;
+    let transcription = context::<Transcription>(cx);
+    let id = id(cx)?;
     let upload = match transcription.queue.begin_upload(id) {
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -454,18 +451,19 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     Ok(
         match language.submit(upload, audio, download_name(&file_name)) {
             Ok(()) => {
-                cookies(cx).add(cookie! {
-                    COOKIE = id.to_string();
-                    HttpOnly;
-                    SameSite = Lax;
-                    Path = "/";
-                    MaxAge = time::Duration::hours(4)
-                });
+                cookies(cx).add(
+                    Cookie::build((COOKIE, id.to_string()))
+                        .path("/")
+                        .same_site(SameSite::Lax)
+                        .http_only(true)
+                        .max_age(time::Duration::hours(4))
+                        .build(),
+                );
                 (
                     StatusCode::OK,
                     Json(Reply::Next {
                         job_id: id.to_string(),
-                        next: href!(page, Id(id.clone())).resolve(cx),
+                        next: href!(page, id: id.clone()).resolve(cx),
                     }),
                 )
             }
@@ -545,8 +543,8 @@ async fn download_srt(cx: &Cx) -> Result<Download> {
 }
 
 fn finished(cx: &Cx) -> Result<Arc<Transcript>> {
-    let id = path_param::<Id>(cx)?;
-    Ok(app_context::<Transcription>(cx)
+    let id = id(cx)?;
+    Ok(context::<Transcription>(cx)
         .queue
         .result(id)
         .ok_or_not_found()?)

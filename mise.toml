@@ -3,4 +3,4 @@ idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
 ffmpeg = "latest"
-"cargo:topcoat-cli" = "0.10.0"
+"cargo:topcoat-cli" = "0.12.1"

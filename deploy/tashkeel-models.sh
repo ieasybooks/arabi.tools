@@ -1,5 +1,5 @@
 #!/bin/sh
-# Provision the exact model revisions in tashkeel 0.1.0; never run on a job request.
+# Provision the exact model revisions in tashkeel 0.1.1; never run on a job request.
 set -eu
 umask 022
 destination=${1:?Pass a persistent model cache directory}
@@ -59,4 +59,4 @@ fi
 
 mkdir -p "$destination/licenses"
 cp -R "$script_directory/licenses/tashkeel/." "$destination/licenses/"
-printf 'Verified tashkeel 0.1.0 models in %s\n' "$destination"
+printf 'Verified tashkeel 0.1.1 models in %s\n' "$destination"

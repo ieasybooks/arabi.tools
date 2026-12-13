@@ -2,11 +2,12 @@
 //! job is reported before the visitor spends time uploading.
 
 pub(super) mod job;
+use self::job::id;
 
 use serde::{Deserialize, Serialize};
 use topcoat::{
     Result,
-    context::{Cx, app_context},
+    context::{Cx, context},
     cookie::{Cookies, cookies},
     router::{
         StatusCode,
@@ -56,12 +57,12 @@ struct Reservation {
     model: Option<String>,
 }
 
-#[route(POST)]
+#[route(POST, with(crate::app::upload_limit()))]
 pub(super) async fn reserve(
     cx: &Cx,
     reservation: Option<Form<Reservation>>,
 ) -> Result<(StatusCode, Json<Reply>)> {
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     if !ocr.is_available() {
         return Ok(unavailable(cx));
     }
@@ -100,9 +101,9 @@ pub(super) async fn reserve(
             .reserve_with_engine(client_ip(cx), attempt, engine.map(Engine::as_str))
         {
             Ok(id) => {
-                let upload = href!(job::upload, job::Id(id.clone())).resolve(cx);
-                let recover = href!(job::recover, job::Id(id.clone())).resolve(cx);
-                let next = href!(job::page, job::Id(id.clone())).resolve(cx);
+                let upload = href!(job::upload, id: id.clone()).resolve(cx);
+                let recover = href!(job::recover, id: id.clone()).resolve(cx);
+                let next = href!(job::page, id: id.clone()).resolve(cx);
                 (
                     StatusCode::OK,
                     Json(Reply::Upload {
@@ -122,10 +123,10 @@ pub(super) async fn reserve(
 /// or extend its lifetime.
 pub(super) fn unfinished_job(cx: &Cx) -> Option<String> {
     let id: JobId = cookies(cx).get(COOKIE)?.value().parse().ok()?;
-    app_context::<Ocr>(cx)
+    context::<Ocr>(cx)
         .queue
         .is_unfinished(&id)
-        .then(|| href!(job::page, job::Id(id)).resolve(cx))
+        .then(|| href!(job::page, id: id).resolve(cx))
 }
 
 fn rejected(cx: &Cx, rejection: Rejection) -> (StatusCode, Json<Reply>) {

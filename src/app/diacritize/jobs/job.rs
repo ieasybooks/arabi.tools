@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
-    context::{Cx, app_context},
+    context::{Cx, context},
     cookie::{Cookies, signed_cookies},
     icon::icon,
     router::{
@@ -16,7 +16,7 @@ use topcoat::{
             multipart::{Field, Multipart},
         },
         error::{RouterErrorExt, not_found, see_other},
-        href, module_param, page, path_param,
+        href, module_param, page,
         request::headers,
         response::{IntoResponse, Response},
         route,
@@ -38,14 +38,14 @@ use crate::{
     result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink},
 };
 
-module_param!(pub id: JobId, error = not_found);
+module_param!(pub id: JobId else not_found);
 
 #[page]
 pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
     crate::workspace::private_response(cx);
-    let id = path_param::<Id>(cx)?.clone();
+    let id = id(cx)?.clone();
     let locale = Locale::of(cx);
-    let exists = app_context::<Diacritization>(cx).queue.contains(&id);
+    let exists = context::<Diacritization>(cx).queue.contains(&id);
     Ok(view! {
         diacritize::tool_hero(locale: locale, lead: false)
         <section class="workspace">
@@ -71,9 +71,9 @@ pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
 #[shard("/diacritize/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
     let locale = Locale::of(cx);
-    let queue = &app_context::<Diacritization>(cx).queue;
+    let queue = &context::<Diacritization>(cx).queue;
     crate::workspace::observe(cx, &job, queue, move |id, status| {
-        view! { cx => job_status(locale: locale, id: id, status: status) }
+        view! { job_status(locale: locale, id: id, status: status) }
     })
 }
 
@@ -91,7 +91,7 @@ async fn job_status(
         Status::Waiting { position } => locale.diacritization_waiting(*position),
         Status::Running { .. } => text.running.into(),
         Status::Done(_) => text.done.into(),
-        Status::Failed => app_context::<Diacritization>(cx)
+        Status::Failed => context::<Diacritization>(cx)
             .queue
             .failure(&id)
             .and_then(|error| error.downcast_ref::<Problem>().copied())
@@ -181,12 +181,12 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
         } else {
             text.download_text
         },
-        href: href!(download_result, Id(id.clone())).resolve(cx),
+        href: href!(download_result, id: id.clone()).resolve(cx),
     }];
     if document.text.is_none() {
         downloads.push(DownloadLink {
             label: text.download_original,
-            href: href!(download_original, Id(id.clone())).resolve(cx),
+            href: href!(download_original, id: id.clone()).resolve(cx),
         });
     }
     let copy = document
@@ -252,16 +252,16 @@ struct TextSubmission {
     text: String,
 }
 
-#[route(POST "./text")]
+#[route(POST "./text", with(crate::app::TEXT_LIMIT))]
 pub(super) async fn submit_text(
     cx: &Cx,
     Form(input): Form<TextSubmission>,
 ) -> Result<(StatusCode, Json<Reply>)> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     if !tool.is_available() {
         return Ok(unavailable(cx));
     }
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     let reservation = match tool.queue.begin_upload(id) {
         Ok(reservation) => reservation,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -283,13 +283,13 @@ pub(super) async fn submit_text(
     })
 }
 
-#[route(POST "./document")]
+#[route(POST "./document", with(crate::app::upload_limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     if !tool.is_available() {
         return Ok(unavailable(cx));
     }
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     let reservation = match tool.queue.begin_upload(id) {
         Ok(reservation) => reservation,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -319,7 +319,7 @@ fn chosen_model(cx: &Cx, value: &str) -> Result<Model, (StatusCode, &'static str
     let model = value
         .parse()
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, text.choose_model))?;
-    if !app_context::<Diacritization>(cx).model_available(model) {
+    if !context::<Diacritization>(cx).model_available(model) {
         return Err((StatusCode::SERVICE_UNAVAILABLE, text.model_unavailable));
     }
     Ok(model)
@@ -337,7 +337,7 @@ fn accepted(cx: &Cx, id: &JobId) -> (StatusCode, Json<Reply>) {
         StatusCode::OK,
         Json(Reply::Next {
             job_id: id.to_string(),
-            next: href!(page, Id(id.clone())).resolve(cx),
+            next: href!(page, id: id.clone()).resolve(cx),
         }),
     )
 }
@@ -407,14 +407,14 @@ pub(in crate::app::diacritize) fn owns_job(cx: &Cx, id: &JobId) -> bool {
         == Some(id)
 }
 
-#[route(POST "./cancel")]
+#[route(POST "./cancel", with(crate::app::TEXT_LIMIT))]
 pub(in crate::app::diacritize) async fn cancel(cx: &Cx) -> Result<Response> {
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     if !owns_job(cx, id) {
         return Err(not_found().into());
     }
-    let cancelled = app_context::<Diacritization>(cx).queue.cancel(id);
-    let next = href!(page, Id(id.clone())).resolve(cx);
+    let cancelled = context::<Diacritization>(cx).queue.cancel(id);
+    let next = href!(page, id: id.clone()).resolve(cx);
     if headers(cx)
         .get("accept")
         .is_some_and(|value| value == "application/json")
@@ -452,8 +452,8 @@ async fn download_original(cx: &Cx) -> Result<Response> {
 }
 
 fn finished(cx: &Cx) -> Result<Arc<Document>> {
-    let id = path_param::<Id>(cx)?;
-    Ok(app_context::<Diacritization>(cx)
+    let id = id(cx)?;
+    Ok(context::<Diacritization>(cx)
         .queue
         .result(id)
         .ok_or_not_found()?)

@@ -6,7 +6,7 @@ use serde_json::json;
 use topcoat::{
     Result,
     asset::{Asset, asset},
-    context::{Cx, app_context},
+    context::{Cx, context},
     icon::icon,
     router::{
         href, page,
@@ -35,7 +35,7 @@ const KINDS: &[FileKind] = &[FileKind::Audio];
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = &locale.text().transcription;
-    let transcription = app_context::<Transcription>(cx);
+    let transcription = context::<Transcription>(cx);
     Ok(view! {
         tool_hero(locale: locale, lead: true)
         <section class="workspace">
@@ -187,7 +187,7 @@ pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
 /// The tool's title, with a link back to the list of tools and, on the upload page, its
 /// description.
 #[component]
-pub(crate) async fn tool_hero(locale: Locale, lead: bool) -> Result<impl View> {
+pub(crate) async fn tool_hero(cx: &Cx, locale: Locale, lead: bool) -> Result<impl View> {
     let text = locale.text();
     Ok(view! {
         <section class="tool-hero">

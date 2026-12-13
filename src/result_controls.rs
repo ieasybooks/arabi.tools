@@ -1,5 +1,6 @@
 //! Shared result controls, outside `app/` so they do not add module routes.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     asset::{Asset, asset},
@@ -38,6 +39,7 @@ pub enum CopyAll {
 /// the button before its chevron, and the children are the list's items. `COPY_SCRIPT` runs it.
 #[component]
 pub async fn menu(
+    cx: &Cx,
     class: &'static str,
     button: &'static str,
     #[into] label: Child<'_>,
@@ -55,6 +57,7 @@ pub async fn menu(
 /// matching input bar is folded into this result; changing or removing that input reveals it.
 #[component]
 pub async fn result_header(
+    cx: &Cx,
     locale: Locale,
     name: String,
     copy: Option<CopyAll>,
@@ -78,6 +81,7 @@ pub async fn result_header(
 /// text or the page in view, so its Copy opens a menu of the two.
 #[component]
 pub async fn result_actions(
+    cx: &Cx,
     locale: Locale,
     copy: Option<CopyAll>,
     mut downloads: Vec<DownloadLink>,
@@ -167,7 +171,7 @@ pub async fn result_actions(
 /// Load `SEARCH_SCRIPT` from the owning page, including pages with live results. `label` names
 /// the field for what it searches, such as the transcript.
 #[component]
-pub async fn search_toolbar(locale: Locale, label: &'static str) -> Result<impl View> {
+pub async fn search_toolbar(cx: &Cx, locale: Locale, label: &'static str) -> Result<impl View> {
     let text = &locale.text().review;
     Ok(view! {
         <div
@@ -252,7 +256,7 @@ pub async fn search_toolbar(locale: Locale, label: &'static str) -> Result<impl 
 
 /// Says whether a copy worked. Results whose script offers its own fallback need only this.
 #[component]
-pub async fn copy_status(locale: Locale) -> Result<impl View> {
+pub async fn copy_status(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().review;
     Ok(view! {
         <p
@@ -268,7 +272,7 @@ pub async fn copy_status(locale: Locale) -> Result<impl View> {
 
 /// The copy status, then the place for the selectable panel offered when copying fails.
 #[component]
-pub async fn copy_feedback(locale: Locale) -> Result<impl View> {
+pub async fn copy_feedback(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().review;
     Ok(view! {
         copy_status(locale: locale)

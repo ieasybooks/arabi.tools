@@ -56,7 +56,6 @@ pub(crate) fn live_job<'a, R: Send + Sync + 'static, V: View + 'a>(
     render: impl Fn(JobId, Status<R>) -> V + Send + 'a,
 ) -> BoxView<'a> {
     live! {
-        cx =>
         if let Some(mut watch) = watch {
             loop {
                 let status = watch.status();
@@ -84,7 +83,7 @@ pub(crate) fn live_job<'a, R: Send + Sync + 'static, V: View + 'a>(
 /// A documented DOM event updates the signal; the bound acknowledgement lets a
 /// controller retry an event sent before Topcoat has hydrated the page.
 #[component]
-pub(crate) async fn bridge(job: Signal<String>) -> Result<impl View> {
+pub(crate) async fn bridge(cx: &Cx, job: Signal<String>) -> Result<impl View> {
     Ok(view! {
         <input
             type="hidden"
@@ -127,6 +126,7 @@ impl FileKind {
 /// the icon for the file's kind; it stays hidden until a file is chosen.
 #[component]
 pub(crate) async fn file_row(
+    cx: &Cx,
     locale: crate::i18n::Locale,
     kinds: &'static [FileKind],
 ) -> Result<impl View> {
@@ -157,7 +157,7 @@ pub(crate) async fn file_row(
 /// The page's one muted line, with its lock, on what happens to the visitor's files and results:
 /// under the input until there is a result, then at the foot of the result.
 #[component]
-pub(crate) async fn privacy_note(text: String) -> Result<impl View> {
+pub(crate) async fn privacy_note(cx: &Cx, text: String) -> Result<impl View> {
     Ok(view! {
         <p class="privacy-note">
             icon(data: icons::LOCK, size: 16)
@@ -170,6 +170,7 @@ pub(crate) async fn privacy_note(text: String) -> Result<impl View> {
 /// and a jump to its finished result that appears on keyboard focus, like a skip link.
 #[component]
 pub(crate) async fn progress_links(
+    cx: &Cx,
     locale: crate::i18n::Locale,
     keep_open: &'static str,
 ) -> Result<impl View> {
@@ -191,6 +192,7 @@ pub(crate) async fn progress_links(
 /// `placeholder` fills the result card before the first result arrives.
 #[component]
 pub(crate) async fn review(
+    cx: &Cx,
     locale: crate::i18n::Locale,
     placeholder: Option<&'static str>,
 ) -> Result<impl View> {

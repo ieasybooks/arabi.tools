@@ -6,8 +6,8 @@ use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
     asset::{Asset, asset, asset_config},
-    context::{Cx, app_context},
-    cookie::{Cookies, cookie, cookies, time},
+    context::{Cx, context},
+    cookie::{Cookie, Cookies, SameSite, cookies, time},
     icon::icon,
     router::{
         StatusCode,
@@ -16,7 +16,7 @@ use topcoat::{
             multipart::{Field, Multipart},
         },
         error::RouterErrorExt,
-        href, module_param, page, path_param, route,
+        href, module_param, page, route,
     },
     runtime::shard,
     view::{View, component, view},
@@ -44,20 +44,17 @@ const PDF_RESOURCES: &[(&str, Asset)] = &[
     ),
 ];
 
-module_param!(pub id: JobId, error = not_found);
+module_param!(pub id: JobId else not_found);
 
 #[page]
 pub(super) async fn page(cx: &Cx) -> Result<impl View> {
-    let id = path_param::<Id>(cx)?.clone();
+    let id = id(cx)?.clone();
     let locale = Locale::of(cx);
     crate::workspace::private_response(cx);
-    let watch = app_context::<Ocr>(cx).queue.watch(&id);
+    let watch = context::<Ocr>(cx).queue.watch(&id);
     let exists = watch.is_some();
     let updates = crate::workspace::live_job(cx, id, watch, move |id, status| {
-        view! {
-            cx =>
-            job_status(locale: locale, id: id, status: status, embedded: false)
-        }
+        view! { job_status(locale: locale, id: id, status: status, embedded: false) }
     });
     Ok(view! {
         <script src=(COPY_SCRIPT) defer=(true)></script>
@@ -85,12 +82,9 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
 #[shard("/ocr/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
     let locale = Locale::of(cx);
-    let queue = &app_context::<Ocr>(cx).queue;
+    let queue = &context::<Ocr>(cx).queue;
     crate::workspace::observe(cx, &job, queue, move |id, status| {
-        view! {
-            cx =>
-            job_status(locale: locale, id: id, status: status, embedded: true)
-        }
+        view! { job_status(locale: locale, id: id, status: status, embedded: true) }
     })
 }
 
@@ -190,7 +184,7 @@ async fn job_status(
             } else if !embedded {
                 // The job's own page has no input to carry the line before a result.
                 // Never guess an engine before one is recorded on the job.
-                let ocr = app_context::<Ocr>(cx);
+                let ocr = context::<Ocr>(cx);
                 let note = match ocr.job_engine(&id) {
                     Some(engine) => locale.ocr_privacy(engine),
                     None => locale.ocr_privacy_pending(),
@@ -224,7 +218,7 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
     let labels = serde_json::to_string(review)?;
     let resources = PDF_RESOURCES
         .iter()
-        .map(|(name, asset)| (*name, asset_config(cx).resolve(*asset)))
+        .map(|(name, asset)| (*name, asset_config(cx).resolve(cx, *asset)))
         .collect::<std::collections::BTreeMap<_, _>>();
     let resources = serde_json::to_string(&resources)?;
     let all_blank = document
@@ -234,15 +228,15 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
     let downloads = vec![
         DownloadLink {
             label: text.download_text,
-            href: href!(download_text, Id(id.clone())).resolve(cx),
+            href: href!(download_text, id: id.clone()).resolve(cx),
         },
         DownloadLink {
             label: text.download_docx,
-            href: href!(download_docx, Id(id.clone())).resolve(cx),
+            href: href!(download_docx, id: id.clone()).resolve(cx),
         },
         DownloadLink {
             label: text.download_json,
-            href: href!(download_json, Id(id.clone())).resolve(cx),
+            href: href!(download_json, id: id.clone()).resolve(cx),
         },
     ];
     Ok(view! {
@@ -279,7 +273,7 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
 }
 
 #[component]
-async fn text_panel(locale: Locale, document: Arc<Document>) -> Result<impl View> {
+async fn text_panel(cx: &Cx, locale: Locale, document: Arc<Document>) -> Result<impl View> {
     let text = &locale.text().ocr;
     let review = &text.review;
     Ok(view! {
@@ -318,7 +312,7 @@ async fn text_panel(locale: Locale, document: Arc<Document>) -> Result<impl View
 /// The viewer's one toolbar, over both columns: above the source, the Original/Text switch on
 /// narrow screens, the page navigator, then the zoom; above the text, the search.
 #[component]
-async fn review_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
+async fn review_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
     let page_error_id = format!("ocr-page-error-{id}");
     Ok(view! {
         <div class="result-toolbar ocr-toolbar" data-ocr-controls="" hidden=(true)>
@@ -347,7 +341,7 @@ async fn review_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl
 /// The navigator runs in the page's direction, each number isolated left to right, so Arabic reads
 /// it from the right as English does from the left: previous, this page, its total, next.
 #[component]
-async fn page_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
+async fn page_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     let page_error_id = format!("ocr-page-error-{id}");
     Ok(view! {
@@ -419,7 +413,7 @@ async fn page_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl V
 /// opens the two fit choices (the one in use pressed and checked) and the two zoom steps. The steps
 /// keep the menu open, so the zoom can change by several steps while the button shows it.
 #[component]
-async fn zoom_controls(locale: Locale) -> Result<impl View> {
+async fn zoom_controls(cx: &Cx, locale: Locale) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     Ok(view! {
         <div class="ocr-zoom" data-ocr-zoom="" hidden=(true)>
@@ -458,7 +452,7 @@ async fn zoom_controls(locale: Locale) -> Result<impl View> {
 }
 
 #[component]
-async fn source_panel(locale: Locale, id: JobId) -> Result<impl View> {
+async fn source_panel(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     Ok(view! {
         <section class="ocr-source-panel">
@@ -480,7 +474,7 @@ async fn source_panel(locale: Locale, id: JobId) -> Result<impl View> {
 }
 
 #[component]
-async fn source_picker(locale: Locale, id: JobId) -> Result<impl View> {
+async fn source_picker(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     let source_error_id = format!("ocr-source-error-{id}");
     Ok(view! {
@@ -522,24 +516,22 @@ async fn source_picker(locale: Locale, id: JobId) -> Result<impl View> {
 }
 
 /// Resolves an uncertain upload without releasing receiving or accepted work.
-#[route(POST "./recover")]
+#[route(POST "./recover", with(crate::app::upload_limit()))]
 pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
     crate::workspace::private_response(cx);
-    let retry = app_context::<Ocr>(cx)
-        .queue
-        .recover_upload(path_param::<Id>(cx)?);
+    let retry = context::<Ocr>(cx).queue.recover_upload(id(cx)?);
     Ok(Json(Reply::Recovery { retry }))
 }
 
 /// Receives one file, validates its contents and page count, then queues the job.
-#[route(POST "./document")]
+#[route(POST "./document", with(crate::app::upload_limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let locale = Locale::of(cx);
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     if !ocr.is_available() {
         return Ok(unavailable(cx));
     }
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     let reservation = match ocr.queue.begin_upload(id) {
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -589,18 +581,19 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     Ok(
         match ocr.submit(reservation, upload, download_name(&file_name), engine) {
             Ok(()) => {
-                cookies(cx).add(cookie! {
-                    COOKIE = id.to_string();
-                    HttpOnly;
-                    SameSite = Lax;
-                    Path = "/";
-                    MaxAge = time::Duration::hours(4)
-                });
+                cookies(cx).add(
+                    Cookie::build((COOKIE, id.to_string()))
+                        .path("/")
+                        .same_site(SameSite::Lax)
+                        .http_only(true)
+                        .max_age(time::Duration::hours(4))
+                        .build(),
+                );
                 (
                     StatusCode::OK,
                     Json(Reply::Next {
                         job_id: id.to_string(),
-                        next: href!(page, Id(id.clone())).resolve(cx),
+                        next: href!(page, id: id.clone()).resolve(cx),
                     }),
                 )
             }
@@ -727,6 +720,6 @@ async fn download_json(cx: &Cx) -> Result<Download> {
 }
 
 fn finished(cx: &Cx) -> Result<Arc<Document>> {
-    let id = path_param::<Id>(cx)?;
-    Ok(app_context::<Ocr>(cx).queue.result(id).ok_or_not_found()?)
+    let id = id(cx)?;
+    Ok(context::<Ocr>(cx).queue.result(id).ok_or_not_found()?)
 }

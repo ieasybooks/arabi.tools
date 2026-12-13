@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use topcoat::{
     Result,
     asset::{Asset, AssetBundle, AssetConfig, RouterBuilderAssetExt, asset},
-    context::{Cx, app_context},
-    cookie::{Key, RouterBuilderCookieExt},
+    context::{Cx, context},
+    cookie::{CookieLayer, Key},
     font::{Font, UnicodeRange, UnicodeRanges, font},
     icon::icon,
     router::{
@@ -28,7 +28,7 @@ use topcoat::{
         response::{IntoResponse, Response},
         route,
     },
-    runtime::RouterBuilderRuntimeExt,
+    runtime::RuntimeLayer,
     view::{Unescaped, View, component, error_boundary, view},
 };
 
@@ -63,6 +63,11 @@ const INITIATIVE_URL: &str = "https://ieasybooks.com";
 
 /// Room for the form fields and boundaries around an uploaded file.
 const FORM_OVERHEAD: usize = 64 * 1024;
+fn upload_limit() -> BodyLimit {
+    let bytes = usize::try_from(MAX_UPLOAD_BYTES).expect("the upload limit fits in 32 bits");
+    BodyLimit::max(bytes + FORM_OVERHEAD)
+}
+const TEXT_LIMIT: BodyLimit = BodyLimit::max(FORM_OVERHEAD);
 
 /// The site's router. `assets` must be bundled from the same build.
 pub fn router(
@@ -72,22 +77,15 @@ pub fn router(
     diacritization: Diacritization,
     assets: AssetBundle,
 ) -> anyhow::Result<Router> {
-    let upload_limit = usize::try_from(MAX_UPLOAD_BYTES)? + FORM_OVERHEAD;
     let mut router = module_router!()
         .discover()
         .assets(assets)
-        .cookies()
+        .layer(CookieLayer::new())
         // Jobs do not survive a restart, so their cookie-signing key need not either.
-        .app_context(Key::generate())
-        .app_context(transcription)
-        .app_context(ocr)
-        .app_context(diacritization)
-        // Text is at most 1,000 Unicode scalars; only document uploads need the
-        // large body allowance. Leave room for URL-encoded characters and fields.
-        .layer(BodyLimit::max(FORM_OVERHEAD).at("/diacritize/jobs"))
-        .layer(BodyLimit::max(upload_limit).at("/diacritize/jobs/{id}/document"))
-        .layer(BodyLimit::max(upload_limit).at("/ocr/jobs"))
-        .layer(BodyLimit::max(upload_limit).at("/transcribe/jobs"));
+        .with(Key::generate())
+        .with(transcription)
+        .with(ocr)
+        .with(diacritization);
     if let Some(header) = client_ip_header {
         // The proxy in front of the app is the only way in, so trust its header.
         router = router.trusted_proxies(
@@ -96,7 +94,7 @@ pub fn router(
                 .header(ForwardedHeader::Single(header.clone())),
         );
     }
-    Ok(router.runtime().build())
+    Ok(router.layer(RuntimeLayer::new()).build())
 }
 
 not_found!();
@@ -269,7 +267,7 @@ async fn head_meta(cx: &Cx, locale: Locale) -> Result<impl View> {
     };
     let preview = format!(
         "{origin}{}",
-        app_context::<AssetConfig>(cx).resolve(preview)
+        context::<AssetConfig>(cx).resolve(cx, preview)
     );
     // `<` is escaped so the data cannot end the script early.
     let structured_data = meta
@@ -387,7 +385,7 @@ async fn sitemap(cx: &Cx) -> Result<Typed> {
 
 /// The icon browsers ask for at the site's root.
 #[route(GET "./favicon.ico")]
-async fn favicon() -> Result<Typed> {
+async fn favicon(cx: &Cx) -> Result<Typed> {
     Ok(Typed::new("image/x-icon", FAVICON))
 }
 
@@ -396,7 +394,7 @@ async fn favicon() -> Result<Typed> {
 async fn manifest(cx: &Cx) -> Result<Json<Value>> {
     let locale = Locale::of(cx);
     let text = locale.text();
-    let assets = app_context::<AssetConfig>(cx);
+    let assets = context::<AssetConfig>(cx);
     Ok(Json(json!({
         "name": text.site_name,
         "short_name": text.site_name,
@@ -408,8 +406,8 @@ async fn manifest(cx: &Cx) -> Result<Json<Value>> {
         "background_color": THEME_COLOR,
         "theme_color": THEME_COLOR,
         "icons": [
-            {"src": assets.resolve(ICON_192), "sizes": "192x192", "type": "image/png"},
-            {"src": assets.resolve(ICON_512), "sizes": "512x512", "type": "image/png"},
+            {"src": assets.resolve(cx, ICON_192), "sizes": "192x192", "type": "image/png"},
+            {"src": assets.resolve(cx, ICON_512), "sizes": "512x512", "type": "image/png"},
         ],
     })))
 }
@@ -442,7 +440,7 @@ impl IntoResponse for Typed {
 /// site's source code. Each account keeps its full name as the link's accessible name; the email
 /// link is named by its own text.
 #[component]
-async fn site_footer(locale: Locale) -> Result<impl View> {
+async fn site_footer(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = locale.text();
     let social = &text.social;
     let links = [
@@ -542,6 +540,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
 
 #[component]
 async fn tool_card(
+    cx: &Cx,
     href: String,
     name: &str,
     description: &str,
@@ -569,7 +568,7 @@ async fn tool_card(
 }
 
 #[component]
-async fn missing_page(locale: Locale) -> Result<impl View> {
+async fn missing_page(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = locale.text();
     Ok(view! {
         <section class="hero not-found">
