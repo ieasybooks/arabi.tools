@@ -624,3 +624,36 @@ for (const tool of ['transcribe', 'ocr', 'diacritize']) {
     });
   }
 }
+
+for (const language of ['ar', 'en']) {
+  test(`a definitive upload refusal ends unconfirmed cancellation in ${language}`, async ({ page, request }) => {
+    await locale(page, 'diacritize', language);
+    await page.locator('[name=input_mode][value=document]').check();
+    const input = page.locator('#diacritize-form [name=file]');
+    const file = { name: 'bad.txt', mimeType: 'text/plain', buffer: Buffer.from([255]) };
+    const refused = pending();
+    const delayed = pending();
+    let problem;
+    await page.route('**/diacritize/jobs/*/document', async route => {
+      const response = await request.post(route.request().url(), {
+        multipart: { model: 'shakkelha', file },
+      });
+      problem = (await response.json()).error;
+      refused.release();
+      await delayed.promise;
+      await route.fulfill({ response });
+    });
+    await page.route('**/diacritize/jobs/*/cancel', route => route.abort());
+    try {
+      await input.setInputFiles(file);
+      await page.locator('button[type=submit][data-mode=document]').click();
+      await refused.promise;
+      await page.locator('.cancel-upload').click();
+      await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'cancel-unconfirmed');
+      delayed.release();
+      await expect(input).toBeEnabled({ timeout: 2500 });
+      await expect(page.getByRole('alert')).toHaveText(problem);
+      await expect(page.locator('.language-switch [name=back]')).toHaveValue('/diacritize');
+    } finally { delayed.release(); }
+  });
+}

@@ -257,7 +257,7 @@
         }
         if (!current(run) || state.phase === 'cancelled') return;
         if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null, { accepted: false });
-        else if (!cancellationPending()) {
+        else {
           observer.begin();
           state.job = null;
           transition('failed');
