@@ -222,6 +222,55 @@ async fn unsupported_word_content_has_a_distinct_problem() {
     );
 }
 
+#[tokio::test]
+async fn signed_word_packages_are_unsupported() -> anyhow::Result<()> {
+    let mut archive = zip::ZipWriter::new_append(Cursor::new(docx("نص")))?;
+    archive.start_file(
+        "_xmlsignatures/sig1.xml",
+        zip::write::SimpleFileOptions::default(),
+    )?;
+    archive.write_all(br#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>"#)?;
+    let bytes = archive.finish()?.into_inner();
+    let signed = upload("signed.docx", &bytes).await;
+    assert_eq!(
+        test_tool().validate(signed).await.err(),
+        Some(Problem::UnsupportedDocx)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn word_imports_are_unsupported() {
+    let content = r#"</w:t></w:r></w:p><w:altChunk xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId2"/><w:p><w:r><w:t>"#;
+    let document = upload("imported.docx", &docx(content)).await;
+    assert_eq!(
+        test_tool().validate(document).await.err(),
+        Some(Problem::UnsupportedDocx)
+    );
+}
+
+#[tokio::test]
+async fn unknown_word_alternatives_without_a_fallback_are_unsupported() {
+    let content = r#"</w:t></w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:custom="urn:custom"><mc:Choice Requires="custom"><custom:item/></mc:Choice></mc:AlternateContent><w:r><w:t>"#;
+    let document = upload("alternate.docx", &docx(content)).await;
+    assert_eq!(
+        test_tool().validate(document).await.err(),
+        Some(Problem::UnsupportedDocx)
+    );
+}
+
+#[tokio::test]
+async fn unknown_xml_prefixes_do_not_change_the_word_error_category() {
+    for prefix in ["unlimited", "unsupported"] {
+        let content = format!("</w:t><{prefix}:item/><w:t>");
+        let document = upload("invalid.docx", &docx(&content)).await;
+        assert_eq!(
+            test_tool().validate(document).await.err(),
+            Some(Problem::InvalidDocx)
+        );
+    }
+}
+
 struct MarkEveryLetter;
 
 impl Engine for MarkEveryLetter {

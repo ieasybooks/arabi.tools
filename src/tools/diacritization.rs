@@ -133,16 +133,26 @@ impl std::error::Error for Problem {}
 /// The pinned library groups malformed content, unsupported Word structures and
 /// resource limits in `Document`. Translate only known categories, never raw text.
 fn docx_problem(error: &tashkeel::Error) -> Option<Problem> {
-    match error {
-        tashkeel::Error::Document(message) => Some(if message.contains("limit") {
-            Problem::DocxLimits
-        } else if message.contains("unsupported") && !message.starts_with("invalid ") {
-            Problem::UnsupportedDocx
-        } else {
-            Problem::InvalidDocx
-        }),
-        _ => None,
+    let tashkeel::Error::Document(message) = error else {
+        return None;
+    };
+    // Details can include names supplied by the document, such as an XML prefix.
+    let category = message.split(": ").next().unwrap_or_default();
+    let output_limit = matches!(
+        category,
+        "cannot write DOCX" | "invalid or unsupported ZIP package"
+    ) && message.ends_with("DOCX exceeds the output size limit");
+    if output_limit || (category.contains(" exceed") && category.ends_with(" limit")) {
+        return Some(Problem::DocxLimits);
     }
+    if (category.contains("unsupported") && !category.starts_with("invalid "))
+        || category.starts_with("digitally signed DOCX ")
+        || category.starts_with("altChunk imported content ")
+        || category == "AlternateContent has no supported Choice or Fallback"
+    {
+        return Some(Problem::UnsupportedDocx);
+    }
+    Some(Problem::InvalidDocx)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
