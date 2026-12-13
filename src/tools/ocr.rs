@@ -557,10 +557,7 @@ fn check_cancelled(cancellation: &CancellationToken) -> anyhow::Result<()> {
 }
 
 pub fn extension(name: &str) -> Option<String> {
-    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    EXTENSIONS
-        .contains(&extension.as_str())
-        .then_some(extension)
+    super::accepted_extension(name, &EXTENSIONS).map(str::to_owned)
 }
 
 pub fn download_name(name: &str) -> String {

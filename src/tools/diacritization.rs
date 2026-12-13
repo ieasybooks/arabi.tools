@@ -249,11 +249,7 @@ impl Diacritization {
         input: Input,
     ) -> Result<(), Rejection> {
         let pool = self.engines.get().cloned().ok_or(Rejection::Closed)?;
-        let engine = match model {
-            Model::Shakkelha => "shakkelha",
-            Model::Catt => "catt",
-        };
-        reservation.with_engine(engine).submit_cancellable(
+        reservation.with_engine(model.as_str()).submit_cancellable(
             move |progress, cancellation| async move {
                 let token = cancellation.clone();
                 pool.run_cancellable(
@@ -282,10 +278,7 @@ pub fn validate_text(text: &str) -> Result<(), Problem> {
 }
 
 pub fn extension(name: &str) -> Option<String> {
-    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    EXTENSIONS
-        .contains(&extension.as_str())
-        .then_some(extension)
+    super::accepted_extension(name, &EXTENSIONS).map(str::to_owned)
 }
 
 pub fn download_name(name: &str) -> String {

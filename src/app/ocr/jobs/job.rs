@@ -24,7 +24,7 @@ use crate::app::ocr;
 use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
-use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
+use crate::result_controls::{self, CopyAll, DownloadLink};
 use crate::tools::ocr::{Document, DocumentProblem, Engine, Ocr, UploadedDocument, download_name};
 
 const PDF_MODULE: Asset = asset!("../../vendor/pdfjs/pdf.min.mjs");
@@ -51,10 +51,7 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
         view! { job_status(locale: locale, id: id, status: status, embedded: false) }
     });
     Ok(view! {
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
-        <script src=(COPY_SCRIPT) defer=(true)></script>
-        <script src=(SEARCH_SCRIPT) defer=(true)></script>
-        <script src=(ocr::REVIEW_SCRIPT) defer=(true)></script>
+        crate::workspace::review_scripts(review: ocr::REVIEW_SCRIPT, upload: false)
         crate::app::tool_hero(locale: locale, name: locale.text().ocr.name, lead: None)
         <section class="workspace">
             <div class="container workspace-layout">

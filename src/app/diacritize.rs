@@ -382,7 +382,7 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
                 <input
                     type="radio"
                     name="model"
-                    value="shakkelha"
+                    value=(Model::Shakkelha.as_str())
                     checked=(model == Model::Shakkelha)
                     disabled=(!shakkelha)
                 >
@@ -392,7 +392,7 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
                 <input
                     type="radio"
                     name="model"
-                    value="catt"
+                    value=(Model::Catt.as_str())
                     checked=(model == Model::Catt)
                     disabled=(!catt)
                 >

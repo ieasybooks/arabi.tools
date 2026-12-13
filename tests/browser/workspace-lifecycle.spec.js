@@ -589,8 +589,10 @@ for (const language of ['ar', 'en']) {
 
       const second = await context.newPage();
       await second.goto('/transcribe');
+      // Hold the observer so that completion cannot race this tab's reload.
+      await second.route('**/transcribe/observe', route => route.abort());
       await send(second);
-      await expect(second.locator('.workspace-observer [data-phase=processing]')).toHaveCount(1);
+      await expect(second.locator('[data-workspace]')).toHaveAttribute('data-phase', 'observing');
       const job = await second.locator('.workspace-recovery').getAttribute('href');
       expect(job).not.toBe(first.next);
       delayed.release();

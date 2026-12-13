@@ -221,14 +221,7 @@ impl Language {
 
 /// Whether `file_name` ends in one of the accepted [`EXTENSIONS`].
 pub fn has_accepted_extension(file_name: &str) -> bool {
-    Path::new(file_name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            EXTENSIONS
-                .iter()
-                .any(|accepted| extension.eq_ignore_ascii_case(accepted))
-        })
+    super::accepted_extension(file_name, &EXTENSIONS).is_some()
 }
 
 /// The name for a downloaded transcript, cleaned of characters that do not belong in file names.

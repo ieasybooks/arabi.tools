@@ -1,7 +1,6 @@
 // One state owns submission, observation and cancellation. Source text stays in the DOM.
 (() => {
   const app = window.arabiTools;
-  const terminal = new Set(['completed', 'failed', 'cancelled', 'missing']);
   const active = new Set(['reserving', 'uploading', 'validating', 'submitting', 'observing', 'reserved', 'queued', 'processing', 'cancelling', 'cancel-unconfirmed']);
   app.mount('[data-workspace="diacritization"]', root => {
     const form = root.querySelector('#diacritize-form');
@@ -117,7 +116,7 @@
     }
     const { post, abort } = app.submissions(form, lifetime.signal, () => state.phase === 'uploading', transition);
     const observer = app.observeWorkspace(root, (phase, message, result, update) => {
-      if (cancellationPending() && !terminal.has(phase)) return;
+      if (cancellationPending() && !app.isTerminal(phase)) return;
       if (result && restoreSource) {
         source.value = result.dataset.source || '';
         models.find(input => input.value === result.dataset.modelValue).checked = true;
@@ -128,7 +127,7 @@
         const explanation = root.querySelector('.source-needed');
         if (explanation) explanation.hidden = result.dataset.mode === 'text';
       }
-      if (terminal.has(phase)) {
+      if (app.isTerminal(phase)) {
         attempt = null;
         app.store(attemptKey, null);
         clearError();
@@ -179,7 +178,7 @@
         // Aborting a partial upload can remove its reservation. Let the HTTP
         // cancellation acknowledge this job before ending the transfer.
         abort();
-        if (terminal.has(state.phase)) return;
+        if (app.isTerminal(state.phase)) return;
         attempt = null;
         app.store(attemptKey, null);
         if (reply.cancelled) {
@@ -190,7 +189,7 @@
           observer.watch({ ...pending, ...reply });
         }
       } catch {
-        if (!current(run) || terminal.has(state.phase)) return;
+        if (!current(run) || app.isTerminal(state.phase)) return;
         transition('cancel-unconfirmed');
         showError(form.dataset.cancelFailed, pending.next);
       }

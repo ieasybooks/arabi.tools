@@ -123,7 +123,7 @@
         foldInView();
       }
       syncPrivacyVisibility();
-      if (['completed', 'failed', 'missing'].includes(phase)) {
+      if (app.isTerminal(phase)) {
         uncertainUpload = false;
         clearTimeout(recoveryTimer);
         attempt = null;

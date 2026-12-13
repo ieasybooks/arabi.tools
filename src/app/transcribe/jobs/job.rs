@@ -27,7 +27,7 @@ use crate::app::transcribe;
 use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
-use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
+use crate::result_controls::{self, CopyAll, DownloadLink};
 use crate::tools::transcription::{
     AudioProblem, Transcript, Transcription, check_audio, download_name, has_accepted_extension,
 };
@@ -45,10 +45,10 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
         view! { job_status(locale: locale, id: id, status: status, embedded: false) }
     });
     Ok(view! {
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
-        <script src=(SEARCH_SCRIPT) defer=(true)></script>
-        <script src=(COPY_SCRIPT) defer=(true)></script>
-        <script src=(transcribe::REVIEW_SCRIPT) defer=(true)></script>
+        crate::workspace::review_scripts(
+            review: transcribe::REVIEW_SCRIPT,
+            upload: false
+        )
         crate::app::tool_hero(
             locale: locale,
             name: locale.text().transcription.name,

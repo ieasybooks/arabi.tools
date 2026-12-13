@@ -137,6 +137,7 @@
     return { post, abort };
   };
   const terminal = new Set(['completed', 'failed', 'cancelled', 'missing']);
+  app.isTerminal = phase => terminal.has(phase);
   app.observeWorkspace = (root, changed) => {
     const bridge = root.querySelector('.workspace-bridge');
     const observer = root.querySelector('.workspace-observer');
@@ -205,7 +206,7 @@
         if (view) view.hidden = false;
       }
       if (phase === 'queued' || phase === 'processing') rememberActive(back.pathname);
-      if (terminal.has(phase)) {
+      if (app.isTerminal(phase)) {
         if (phase === 'completed' && !result) return; // Keep the recovery path if rendering is incomplete.
         rememberActive(null);
         if (phase === 'missing') clearRecovery();

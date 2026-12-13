@@ -24,6 +24,21 @@ use crate::{
 };
 
 pub(crate) const SCRIPT: Asset = asset!("./app/workspace.js");
+const UPLOAD_SCRIPT: Asset = asset!("./app/upload.js");
+
+/// Load the mounting registry before the controllers on both direct and live results.
+#[component]
+pub(crate) async fn review_scripts(cx: &Cx, review: Asset, upload: bool) -> Result<impl View> {
+    Ok(view! {
+        <script src=(SCRIPT) defer=(true)></script>
+        if upload {
+            <script src=(UPLOAD_SCRIPT) defer=(true)></script>
+        }
+        <script src=(crate::result_controls::COPY_SCRIPT) defer=(true)></script>
+        <script src=(crate::result_controls::SEARCH_SCRIPT) defer=(true)></script>
+        <script src=(review) defer=(true)></script>
+    })
+}
 
 pub(crate) fn private_response(cx: &Cx) {
     response_headers(cx).append(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));

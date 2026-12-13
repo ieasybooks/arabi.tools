@@ -22,6 +22,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - mise.toml
       - .github/workflows/container.yml
       - .github/scripts/diacritization-smoke.py
       - .github/scripts/waraqa-smoke.py

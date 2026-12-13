@@ -22,7 +22,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Install the pinned Rust toolchain
+      - &rust
+        name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -30,20 +31,24 @@ jobs:
           # toolchain the runner image happens to ship changes the key between image updates,
           # so the cache was never found.
           add-rust-environment-hash-key: false
-      - name: Install ffmpeg, ffprobe, and model archive tools
+      - &media
+        name: Install ffmpeg, ffprobe, and model archive tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg unzip
-      - name: Cache Topcoat CLI
+      - &topcoat-cache
+        name: Cache Topcoat CLI
         id: topcoat
         uses: actions/cache@v6.1.0
         with:
           path: ~/.cargo/bin/topcoat
-          key: topcoat-${{ runner.os }}-${{ runner.arch }}-0.12.1-${{ hashFiles('rust-toolchain.toml') }}
-      - name: Install Topcoat CLI
+          key: topcoat-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mise.toml', 'rust-toolchain.toml') }}
+      - &topcoat-install
+        name: Install Topcoat CLI
         if: steps.topcoat.outputs.cache-hit != 'true'
-        run: cargo install --locked --version 0.12.1 topcoat-cli
-      - name: Install pinned PDFium for PDF tests
+        run: sh deploy/install-topcoat.sh
+      - &pdfium
+        name: Install pinned PDFium for PDF tests
         run: |
           sh deploy/pdfium.sh amd64 "$RUNNER_TEMP/pdfium"
           echo "TAHWEEL_TEST_PDFIUM=$RUNNER_TEMP/pdfium/lib/libpdfium.so" >> "$GITHUB_ENV"
@@ -52,24 +57,29 @@ jobs:
       - run: topcoat fmt --check src
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - name: Cache pinned diacritization models
+      - &tashkeel
+        name: Cache pinned diacritization models
         uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/tashkeel-models
           key: tashkeel-models-v1-${{ hashFiles('deploy/tashkeel-models.sh', 'deploy/licenses/tashkeel/**') }}
-      - name: Cache pinned Waraqa OCR models
+      - &waraqa
+        name: Cache pinned Waraqa OCR models
         uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/waraqa-models
           key: waraqa-models-v1-${{ hashFiles('deploy/waraqa-models.sh', 'deploy/licenses/waraqa/**') }}
-      - name: Provision and verify ONNX runtime and local models
+      - &models
+        name: Provision and verify ONNX runtime and local models
         run: |
           sh deploy/onnxruntime.sh amd64 "$RUNNER_TEMP/onnxruntime"
           sh deploy/tashkeel-models.sh "$RUNNER_TEMP/tashkeel-models"
           sh deploy/waraqa-models.sh "$RUNNER_TEMP/waraqa-models"
-          echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/libonnxruntime.so" >> "$GITHUB_ENV"
-          echo "TASHKEEL_MODEL_CACHE=$RUNNER_TEMP/tashkeel-models" >> "$GITHUB_ENV"
-          echo "WARAQA_MODEL_CACHE=$RUNNER_TEMP/waraqa-models" >> "$GITHUB_ENV"
+          {
+            echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/libonnxruntime.so"
+            echo "TASHKEEL_MODEL_CACHE=$RUNNER_TEMP/tashkeel-models"
+            echo "WARAQA_MODEL_CACHE=$RUNNER_TEMP/waraqa-models"
+          } >> "$GITHUB_ENV"
       - name: Test real diacritization and Waraqa OCR models
         run: cargo test --locked -- --ignored --test-threads=1
 
@@ -86,8 +96,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/arlang"
           echo "TMPDIR=$RUNNER_TEMP/arlang" >> "$GITHUB_ENV"
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+      - *rust
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           add-rust-environment-hash-key: false
@@ -96,19 +105,9 @@ jobs:
           node-version: '26.15.0'
           cache: npm
           cache-dependency-path: tests/browser/package-lock.json
-      - name: Install ffmpeg, ffprobe, and model archive tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg unzip
-      - name: Cache Topcoat CLI
-        id: topcoat
-        uses: actions/cache@v6.1.0
-        with:
-          path: ~/.cargo/bin/topcoat
-          key: topcoat-${{ runner.os }}-${{ runner.arch }}-0.12.1-${{ hashFiles('rust-toolchain.toml') }}
-      - name: Install Topcoat CLI
-        if: steps.topcoat.outputs.cache-hit != 'true'
-        run: cargo install --locked --version 0.12.1 topcoat-cli
+      - *media
+      - *topcoat-cache
+      - *topcoat-install
       - name: Install browser test dependencies
         run: npm ci --prefix tests/browser
       - name: Cache Playwright browsers
@@ -122,28 +121,10 @@ jobs:
         run: |
           node tests/browser/node_modules/@playwright/test/cli.js install --with-deps --only-shell chromium
           node tests/browser/node_modules/@playwright/test/cli.js install --with-deps webkit
-      - name: Install pinned PDFium for OCR browser tests
-        run: |
-          sh deploy/pdfium.sh amd64 "$RUNNER_TEMP/pdfium"
-          echo "TAHWEEL_TEST_PDFIUM=$RUNNER_TEMP/pdfium/lib/libpdfium.so" >> "$GITHUB_ENV"
-      - name: Cache pinned diacritization models
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.temp }}/tashkeel-models
-          key: tashkeel-models-v1-${{ hashFiles('deploy/tashkeel-models.sh', 'deploy/licenses/tashkeel/**') }}
-      - name: Cache pinned Waraqa OCR models
-        uses: actions/cache@v6.1.0
-        with:
-          path: ${{ runner.temp }}/waraqa-models
-          key: waraqa-models-v1-${{ hashFiles('deploy/waraqa-models.sh', 'deploy/licenses/waraqa/**') }}
-      - name: Provision and verify ONNX runtime and local models
-        run: |
-          sh deploy/onnxruntime.sh amd64 "$RUNNER_TEMP/onnxruntime"
-          sh deploy/tashkeel-models.sh "$RUNNER_TEMP/tashkeel-models"
-          sh deploy/waraqa-models.sh "$RUNNER_TEMP/waraqa-models"
-          echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/libonnxruntime.so" >> "$GITHUB_ENV"
-          echo "TASHKEEL_MODEL_CACHE=$RUNNER_TEMP/tashkeel-models" >> "$GITHUB_ENV"
-          echo "WARAQA_MODEL_CACHE=$RUNNER_TEMP/waraqa-models" >> "$GITHUB_ENV"
+      - *pdfium
+      - *tashkeel
+      - *waraqa
+      - *models
       - name: Build the app, mocks, and assets
         run: |
           cargo build --locked --bin arlang-tools --example mock_wit --example mock_ocr

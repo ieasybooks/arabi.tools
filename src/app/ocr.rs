@@ -16,13 +16,10 @@ use crate::i18n::Locale;
 use crate::icons;
 use crate::meta::PageMeta;
 use crate::queue::Rejection;
-use crate::result_controls::{COPY_SCRIPT, SEARCH_SCRIPT};
 use crate::tools::ocr::{EXTENSIONS, Engine, MAX_UPLOAD_BYTES, Ocr};
 use crate::workspace::FileKind;
 
 pub(super) const REVIEW_SCRIPT: Asset = asset!("./ocr-review.js");
-
-pub(super) const UPLOAD_SCRIPT: Asset = asset!("./upload.js");
 
 /// The kinds of file this tool accepts, for the chosen file's icon.
 const KINDS: &[FileKind] = &[FileKind::Document, FileKind::Image];
@@ -66,11 +63,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 </div>
             </div>
         </section>
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
-        <script src=(UPLOAD_SCRIPT) defer=(true)></script>
-        <script src=(COPY_SCRIPT) defer=(true)></script>
-        <script src=(SEARCH_SCRIPT) defer=(true)></script>
-        <script src=(REVIEW_SCRIPT) defer=(true)></script>
+        crate::workspace::review_scripts(review: REVIEW_SCRIPT, upload: true)
     })
 }
 
