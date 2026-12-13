@@ -46,7 +46,6 @@
     }
     let state = { phase: 'idle', job: null };
     let generation = 0;
-    let request;
     let disposed = false;
     let uncertainUpload = false;
     let recovering = false;
@@ -137,33 +136,7 @@
       if (phase === 'failed') showError(message);
       if (phase === 'reserved' && uncertainUpload) void recoverUpload();
     });
-    const post = (url, body, upload, run, timeout = 0) => new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      request = xhr;
-      xhr.open('POST', url);
-      xhr.responseType = 'json';
-      xhr.timeout = timeout;
-      if (upload) {
-        xhr.upload.onprogress = event => {
-          if (current(run) && state.phase === 'uploading' && event.lengthComputable) {
-            transition('uploading', form.dataset.uploading, Math.round(event.loaded / event.total * 100));
-          }
-        };
-        xhr.upload.onload = () => {
-          if (current(run) && state.phase === 'uploading') transition('validating', form.dataset.validating);
-        };
-      }
-      const finish = () => { if (request === xhr) request = null; };
-      xhr.onload = () => {
-        finish();
-        if (xhr.response?.error) reject(xhr.response);
-        else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
-        else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
-        else reject({ error: form.dataset.failed, uncertain: true });
-      };
-      xhr.onerror = xhr.onabort = xhr.ontimeout = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
-      xhr.send(body);
-    });
+    const { post } = app.submissions(form, lifetime.signal, () => state.phase === 'uploading', transition);
     function releasedUpload() {
       uncertainUpload = false;
       clearTimeout(recoveryTimer);
@@ -185,7 +158,7 @@
       const job = state.job;
       recovering = true;
       try {
-        const reply = await post(job.recover, new URLSearchParams(), false, run, 15_000);
+        const reply = await post(job.recover, new URLSearchParams(), { timeout: 15_000 });
         if (!current(run) || state.job !== job || !uncertainUpload || reply.retry !== true) return;
         // The server revoked the unused reservation under the same lock as
         // begin_upload. A late upload can no longer be accepted after we unlock.
@@ -224,7 +197,7 @@
         attempt ??= app.randomId();
         const reserveBody = new URLSearchParams({ attempt });
         if (model) reserveBody.set('model', model.value);
-        const reservation = await post(form.dataset.reserve, reserveBody, false, run);
+        const reservation = await post(form.dataset.reserve, reserveBody);
         if (!current(run)) return;
         state.job = reservation;
         observer.reserve(reservation);
@@ -232,7 +205,7 @@
         if (model) body.append('model', model.value);
         body.append('file', file);
         transition('uploading', form.dataset.uploading, 0);
-        const reply = await post(reservation.upload, body, true, run);
+        const reply = await post(reservation.upload, body, { upload: true });
         if (!current(run)) return;
         attempt = null;
         app.store(attemptKey, null);
@@ -247,7 +220,7 @@
           // its existing identity and keep duplicate submission locked.
           transition('observing', form.dataset.observing);
           uncertainUpload = true;
-          observer.watch(state.job, file, false);
+          observer.watch(state.job, file, { accepted: false });
           void recoverUpload();
         } else {
           observer.begin();
@@ -265,7 +238,6 @@
       generation++;
       lifetime.abort();
       clearTimeout(recoveryTimer);
-      request?.abort();
       observer.dispose();
     };
   });

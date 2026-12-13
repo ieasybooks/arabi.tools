@@ -23,7 +23,7 @@
   const controllers = new Map();
   const discover = () => {
     for (const [root, dispose] of controllers) {
-      if (!root.isConnected) { dispose(); controllers.delete(root); }
+      if (!root.isConnected) { dispose?.(); controllers.delete(root); }
     }
     for (const [selector, initialize] of mounts) {
       for (const root of document.querySelectorAll(selector)) {
@@ -98,6 +98,43 @@
     }, { signal });
     update();
     return update;
+  };
+  // One in-flight submission or recovery request per workspace. A lost response
+  // is ambiguous, whereas a validation error means the server refused the input.
+  app.submissions = (form, signal, uploading, transition) => {
+    let request;
+    const abort = () => request?.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    function post(url, body, { upload = false, timeout = 0 } = {}) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        request = xhr;
+        xhr.open('POST', url);
+        xhr.responseType = 'json';
+        xhr.timeout = timeout;
+        if (upload) {
+          const active = () => xhr === request && !signal.aborted && uploading();
+          xhr.upload.onprogress = event => {
+            if (active() && event.lengthComputable) {
+              transition('uploading', form.dataset.uploading, Math.round(event.loaded / event.total * 100));
+            }
+          };
+          xhr.upload.onload = () => { if (active()) transition('validating', form.dataset.validating); };
+        }
+        const finish = () => { if (request === xhr) request = null; };
+        const uncertain = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
+        xhr.onload = () => {
+          finish();
+          if (xhr.response?.error) reject(xhr.response);
+          else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
+          else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
+          else uncertain();
+        };
+        xhr.onerror = xhr.onabort = xhr.ontimeout = uncertain;
+        xhr.send(body);
+      });
+    }
+    return { post, abort };
   };
   const terminal = new Set(['completed', 'failed', 'cancelled', 'missing']);
   app.observeWorkspace = (root, changed) => {
@@ -232,7 +269,7 @@
         sync();
         markPrevious();
       },
-      watch(reply, file, accepted = true) {
+      watch(reply, file, { accepted = true } = {}) {
         if (accepted) rememberActive(reply.next);
         jobId = reply.job_id;
         ended = false;

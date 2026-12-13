@@ -3,12 +3,8 @@
 (() => {
   const app = (window.arabiTools ??= {});
   if (app.transcripts) return;
-  const enhanced = new WeakSet();
-  const viewers = new Map();
 
   function enhance(root) {
-    if (enhanced.has(root)) return;
-    enhanced.add(root);
     const events = new AbortController();
     const cues = [...root.querySelectorAll("[data-cue]")];
     const elements = cues.map((cue) => cue.querySelector(".cue-text"));
@@ -58,30 +54,14 @@
       on(button, "click", () => void copy(texts[segment]));
     }
     root.dataset.transcriptReady = "true";
-    viewers.set(root, () => {
+    return () => {
       events.abort();
       search.dispose();
       fallback.replaceChildren();
       delete root.dataset.transcriptReady;
-      enhanced.delete(root);
-    });
+    };
   }
 
-  function scan(node) {
-    if (!(node instanceof Element) || !node.isConnected) return;
-    if (node.matches('[data-result="transcript"]')) enhance(node);
-    for (const root of node.querySelectorAll('[data-result="transcript"]')) enhance(root);
-  }
-  scan(document.documentElement);
-  const observer = new MutationObserver((changes) => {
-    for (const [root, dispose] of viewers) {
-      if (!root.isConnected) {
-        dispose();
-        viewers.delete(root);
-      }
-    }
-    for (const change of changes) for (const node of change.addedNodes) scan(node);
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
   app.transcripts = true;
+  app.mount('[data-result="transcript"]', enhance);
 })();

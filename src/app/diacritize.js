@@ -28,7 +28,6 @@
     app.store(attemptKey, null);
     let state = { phase: 'idle', job: null };
     let generation = 0;
-    let request = null;
     let disposed = false;
     let restoreSource = root.dataset.restoreSource === 'true';
     const locked = () => active.has(state.phase);
@@ -116,32 +115,7 @@
         if (mode) mode.checked = true;
       } catch { /* Old or unavailable preferences use the page defaults. */ }
     }
-    function post(url, body, upload = false) {
-      return new Promise((resolve, reject) => {
-        const run = generation;
-        const xhr = new XMLHttpRequest();
-        request = xhr;
-        xhr.open('POST', url);
-        xhr.responseType = 'json';
-        if (upload) {
-          xhr.upload.onprogress = event => {
-            if (current(run) && state.phase === 'uploading' && event.lengthComputable) transition('uploading', form.dataset.uploading, Math.round(event.loaded / event.total * 100));
-          };
-          xhr.upload.onload = () => { if (current(run) && state.phase === 'uploading') transition('validating', form.dataset.validating); };
-        }
-        const finish = () => { if (request === xhr) request = null; };
-        xhr.onload = () => {
-          finish();
-          if (xhr.response?.error) reject(xhr.response);
-          else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
-          else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
-          else reject({ error: form.dataset.failed, uncertain: true });
-        };
-        xhr.onerror = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
-        xhr.onabort = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
-        xhr.send(body);
-      });
-    }
+    const { post, abort } = app.submissions(form, lifetime.signal, () => state.phase === 'uploading', transition);
     const observer = app.observeWorkspace(root, (phase, message, result, update) => {
       if (cancellationPending() && !terminal.has(phase)) return;
       if (result && restoreSource) {
@@ -164,9 +138,9 @@
     });
     // A job the server may have accepted stays observed even while its cancellation is
     // pending or unconfirmed, so it stays alive and a completion can still win in place.
-    function observe(chosenFile, accepted = true) {
+    function observe(chosenFile, options) {
       if (!cancellationPending()) transition('observing', form.dataset.observing);
-      observer.watch(state.job, chosenFile, accepted);
+      observer.watch(state.job, chosenFile, options);
     }
     function reservationFailed(failure) {
       if (failure?.uncertain) {
@@ -204,7 +178,7 @@
         if (!current(run)) return;
         // Aborting a partial upload can remove its reservation. Let the HTTP
         // cancellation acknowledge this job before ending the transfer.
-        request?.abort();
+        abort();
         if (terminal.has(state.phase)) return;
         attempt = null;
         app.store(attemptKey, null);
@@ -270,7 +244,7 @@
           body = new FormData(); body.append('model', model.value); body.append('file', chosenFile);
         } else body = new URLSearchParams({ model: model.value, text });
         transition(documentMode ? 'uploading' : 'submitting', documentMode ? form.dataset.uploading : form.dataset.submitting, documentMode ? 0 : undefined);
-        const reply = await post(documentMode ? reservation.upload : reservation.text, body, documentMode);
+        const reply = await post(documentMode ? reservation.upload : reservation.text, body, { upload: documentMode });
         if (!current(run) || state.phase === 'cancelled') return;
         attempt = null;
         app.store(attemptKey, null);
@@ -282,7 +256,7 @@
           return;
         }
         if (!current(run) || state.phase === 'cancelled') return;
-        if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null, false);
+        if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null, { accepted: false });
         else if (!cancellationPending()) {
           observer.begin();
           state.job = null;
@@ -302,7 +276,7 @@
       transition('observing', form.dataset.observing);
       observer.watch(state.job);
     }
-    return () => { disposed = true; generation++; lifetime.abort(); request?.abort(); observer.dispose(); };
+    return () => { disposed = true; generation++; lifetime.abort(); observer.dispose(); };
   });
   document.addEventListener('click', event => {
     const button = event.target.closest?.('.diacritize-result button[data-copy]');

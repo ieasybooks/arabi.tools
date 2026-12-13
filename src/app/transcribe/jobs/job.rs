@@ -47,6 +47,7 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
         view! { job_status(locale: locale, id: id, status: status, embedded: false) }
     });
     Ok(view! {
+        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
         <script src=(SEARCH_SCRIPT) defer=(true)></script>
         <script src=(COPY_SCRIPT) defer=(true)></script>
         <script src=(transcribe::REVIEW_SCRIPT) defer=(true)></script>
@@ -64,7 +65,6 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
                 }
             </div>
         </section>
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
     })
 }
 
