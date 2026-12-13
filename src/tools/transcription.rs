@@ -317,26 +317,36 @@ fn render(name: String, language: String, segments: &[Segment]) -> anyhow::Resul
         name,
         language,
         text: std::fs::read_to_string(text)?,
-        cues: cues(&srt),
+        cues: cues(&srt, &written.segments)?,
         srt,
     })
 }
 
-/// Reads the cues back from SRT as tafrigh writes it: each cue's number, time range and text,
-/// with a blank line after each cue.
-fn cues(srt: &str) -> Vec<Cue> {
-    srt.split("\n\n")
-        .map(|block| block.trim_matches('\n'))
-        .filter_map(|block| {
-            let mut lines = block.lines().skip(1);
-            let (start, end) = lines.next()?.split_once(" --> ")?;
-            Some(Cue {
-                start: start.to_owned(),
-                end: end.to_owned(),
-                text: lines.collect::<Vec<_>>().join(" "),
-            })
-        })
-        .collect()
+/// Use tafrigh's exact SRT times and its compacted segments as cue boundaries.
+/// Blank lines in a recognized utterance are part of that cue.
+fn cues(mut srt: &str, segments: &[Segment]) -> anyhow::Result<Vec<Cue>> {
+    let mut cues = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let (_, block) = srt.split_once('\n').context("missing SRT cue number")?;
+        let (times, body) = block.split_once('\n').context("missing SRT cue times")?;
+        let (start, end) = times.split_once(" --> ").context("invalid SRT cue times")?;
+        let text = segment.text.trim();
+        srt = body
+            .strip_prefix(text)
+            .and_then(|rest| rest.strip_prefix("\n\n"))
+            .context("SRT cue differs from its transcript segment")?;
+        cues.push(Cue {
+            start: start.to_owned(),
+            end: end.to_owned(),
+            text: text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        });
+    }
+    ensure!(srt.is_empty(), "unexpected extra SRT cues");
+    Ok(cues)
 }
 
 /// Estimates a transcription's progress from tafrigh's events.
@@ -553,6 +563,22 @@ mod tests {
         let last = transcript.cues.last().unwrap();
         assert_eq!(last.end, "01:02:05,125");
         assert_eq!(last.text, "وقد حفظت لنا كتب التراث كثيرا من شواهدها");
+        Ok(())
+    }
+
+    #[test]
+    fn cues_preserve_words_after_blank_lines_inside_a_single_utterance() -> anyhow::Result<()> {
+        let segments = [
+            Segment::new(0.25, 1.5, "أولاً\n\nثم\nثانياً"),
+            Segment::new(1.5, 2.0, "أخيراً"),
+        ];
+        let transcript = render("lesson".into(), "ar".into(), &segments)?;
+        assert_eq!(transcript.text, "أولاً\n\nثم\nثانياً\nأخيراً\n");
+        assert!(transcript.srt.contains("أولاً\n\nثم\nثانياً\n\n2\n"));
+        assert_eq!(transcript.cues.len(), 2);
+        assert_eq!(transcript.cues[0].text, "أولاً ثم ثانياً");
+        assert_eq!(transcript.cues[1].start, "00:00:01,500");
+        assert_eq!(transcript.cues[1].text, "أخيراً");
         Ok(())
     }
 
