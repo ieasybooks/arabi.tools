@@ -539,3 +539,24 @@ for (const language of ['ar', 'en']) {
     await expect(previous).toBeHidden();
   });
 }
+
+for (const language of ['ar', 'en']) {
+  test(`cancelling a refused reservation unlocks the draft in ${language}`, async ({ page }) => {
+    await locale(page, 'diacritize', language);
+    const source = page.locator('#source-text');
+    await source.fill('اللغة العربية جميلة');
+    const reservation = pending();
+    await page.route('**/diacritize/jobs', async route => {
+      await reservation.promise;
+      await route.fulfill({ status: 429, json: { error: 'Busy' } });
+    });
+    const submit = page.locator('button[type=submit][data-mode=text]');
+    await submit.click();
+    await page.locator('.cancel-upload').click();
+    reservation.release();
+    await expect(source).toBeEditable({ timeout: 2000 });
+    await expect(source).toHaveValue('اللغة العربية جميلة');
+    await expect(submit).toBeEnabled();
+    await expect(page.getByRole('alert')).toHaveText('Busy');
+  });
+}

@@ -168,6 +168,16 @@
       if (!cancellationPending()) transition('observing', form.dataset.observing);
       observer.watch(state.job, chosenFile);
     }
+    function reservationFailed(failure) {
+      if (failure?.uncertain) {
+        transition('cancel-unconfirmed');
+        showError(form.dataset.cancelFailed);
+      } else {
+        // A definitive refusal leaves no job to cancel.
+        transition('failed');
+        showError(failure?.error || form.dataset.failed, failure?.job);
+      }
+    }
     async function cancelJob() {
       if (!locked() || state.phase === 'cancelling') return;
       const run = generation;
@@ -182,8 +192,8 @@
           if (!current(run)) return;
           state.job = pending;
           observer.reserve(pending);
-        } catch {
-          if (current(run)) { transition('cancel-unconfirmed'); showError(form.dataset.cancelFailed); }
+        } catch (failure) {
+          if (current(run)) reservationFailed(failure);
           return;
         }
       }
@@ -268,8 +278,7 @@
         observe(documentMode ? chosenFile : null);
       } catch (failure) {
         if (current(run) && state.phase === 'cancelling' && !state.job) {
-          transition('cancel-unconfirmed');
-          showError(form.dataset.cancelFailed);
+          reservationFailed(failure);
           return;
         }
         if (!current(run) || state.phase === 'cancelled') return;
