@@ -7,11 +7,23 @@
     try { if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, value); } catch { /* Storage is optional. */ }
   };
   app.randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  // A late response in another tab can replace the shared last-job cookie.
+  // Keep only an active job URL in this history entry, never its input.
+  const rememberActive = path => {
+    if ((history.state?.arabiJob ?? null) === path) return;
+    try { history.replaceState({ ...history.state, arabiJob: path }, ''); }
+    catch { /* The server's recovery link still works if history is unavailable. */ }
+  };
+  const activeJob = history.state?.arabiJob;
+  if (activeJob?.startsWith(`${location.pathname.split('/jobs/')[0]}/jobs/`) && activeJob !== location.pathname
+      && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+    location.replace(activeJob);
+  }
   const mounts = [];
   const controllers = new Map();
   const discover = () => {
     for (const [root, dispose] of controllers) {
-      if (!root.isConnected) { dispose(); controllers.delete(root); }
+      if (!root.isConnected) { dispose?.(); controllers.delete(root); }
     }
     for (const [selector, initialize] of mounts) {
       for (const root of document.querySelectorAll(selector)) {
@@ -87,7 +99,45 @@
     update();
     return update;
   };
+  // One in-flight submission or recovery request per workspace. A lost response
+  // is ambiguous, whereas a validation error means the server refused the input.
+  app.submissions = (form, signal, uploading, transition) => {
+    let request;
+    const abort = () => request?.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    function post(url, body, { upload = false, timeout = 0 } = {}) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        request = xhr;
+        xhr.open('POST', url);
+        xhr.responseType = 'json';
+        xhr.timeout = timeout;
+        if (upload) {
+          const active = () => xhr === request && !signal.aborted && uploading();
+          xhr.upload.onprogress = event => {
+            if (active() && event.lengthComputable) {
+              transition('uploading', form.dataset.uploading, Math.round(event.loaded / event.total * 100));
+            }
+          };
+          xhr.upload.onload = () => { if (active()) transition('validating', form.dataset.validating); };
+        }
+        const finish = () => { if (request === xhr) request = null; };
+        const uncertain = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
+        xhr.onload = () => {
+          finish();
+          if (xhr.response?.error) reject({ ...xhr.response, status: xhr.status });
+          else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
+          else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
+          else uncertain();
+        };
+        xhr.onerror = xhr.onabort = xhr.ontimeout = uncertain;
+        xhr.send(body);
+      });
+    }
+    return { post, abort };
+  };
   const terminal = new Set(['completed', 'failed', 'cancelled', 'missing']);
+  app.isTerminal = phase => terminal.has(phase);
   app.observeWorkspace = (root, changed) => {
     const bridge = root.querySelector('.workspace-bridge');
     const observer = root.querySelector('.workspace-observer');
@@ -101,6 +151,12 @@
     const keepOpen = root.querySelector('.upload-progress .keep-open');
     const lifetime = new AbortController();
     let jobId = null;
+    const language = document.querySelector('.language-switch input[name=back]');
+    let resultPath = location.pathname;
+    const clearRecovery = () => {
+      if (back) back.hidden = true;
+      if (language) language.value = resultPath;
+    };
     let resultId = output.querySelector('[data-result]')?.dataset.jobId;
     let desired = '';
     let ended = false;
@@ -144,12 +200,16 @@
       if (result) {
         if (resultId !== jobId) release(resultId);
         resultId = jobId;
+        resultPath = back.pathname;
         output.replaceChildren(result);
         if (previous) previous.hidden = true;
         if (view) view.hidden = false;
       }
-      if (terminal.has(phase)) {
+      if (phase === 'queued' || phase === 'processing') rememberActive(back.pathname);
+      if (app.isTerminal(phase)) {
         if (phase === 'completed' && !result) return; // Keep the recovery path if rendering is incomplete.
+        rememberActive(null);
+        if (phase === 'missing') clearRecovery();
         ended = true;
         desired = '';
         if (resultId !== jobId) release(jobId);
@@ -186,30 +246,36 @@
     }, { signal: lifetime.signal });
     const recover = reply => {
       if (back) { back.href = reply.next; back.hidden = false; }
-      const language = document.querySelector('.language-switch input[name=back]');
       if (language) language.value = reply.next;
     };
+    function markPrevious(isCurrent) {
+      const result = output.querySelector('[data-result]');
+      if (!previous || !result) return;
+      previous.hidden = Boolean(isCurrent?.(result.dataset));
+      if (!previous.hidden) {
+        previous.textContent = result.dataset.model
+          ? root.dataset.previousModel.replace('{model}', result.dataset.model)
+          : root.dataset.previous;
+      }
+    }
     return {
       reserve: recover,
+      markPrevious,
       begin() {
+        rememberActive(null);
         if (keepOpen) keepOpen.hidden = true;
         if (jobId !== resultId) release(jobId);
-        if (back) back.hidden = true; // Until the next job has a link of its own.
+        clearRecovery();
         jobId = null;
         desired = '';
         ended = false;
         if (delayed) delayed.hidden = true;
         if (retry) retry.hidden = true;
         sync();
-        const result = output.querySelector('[data-result]');
-        if (previous && result) {
-          previous.textContent = result.dataset.model
-            ? root.dataset.previousModel.replace('{model}', result.dataset.model)
-            : root.dataset.previous;
-          previous.hidden = false;
-        }
+        markPrevious();
       },
-      watch(reply, file) {
+      watch(reply, file, { accepted = true } = {}) {
+        if (accepted) rememberActive(reply.next);
         jobId = reply.job_id;
         ended = false;
         desired = jobId;

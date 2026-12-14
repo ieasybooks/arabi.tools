@@ -1,17 +1,14 @@
 //! Arabic text and document diacritization.
 
 mod jobs;
+use self::jobs::job::id;
 
-use serde_json::json;
 use topcoat::{
     Result,
     asset::{Asset, asset},
-    context::{Cx, app_context},
+    context::{Cx, context},
     icon::icon,
-    router::{
-        href, page,
-        request::{client_ip, uri},
-    },
+    router::{href, page, request::client_ip},
     runtime::signal,
     view::{View, component, view},
 };
@@ -32,9 +29,9 @@ const KINDS: &[FileKind] = &[FileKind::Document];
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = &locale.text().diacritization;
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     Ok(view! {
-        tool_hero(locale: locale, lead: true)
+        super::tool_hero(locale: locale, name: text.name, lead: Some(text.description))
         <section class="workspace">
             <div class="container workspace-layout">
                 <div class="workspace-entry">
@@ -75,36 +72,15 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
 /// The public tool is indexed; every job route is private.
 pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
-    let text = locale.text();
-    let page_path = href!(page).resolve(cx);
-    let path = uri(cx).path();
-    let title = locale.page_title(text.diacritization.name);
-    let description = text.diacritization.description.to_owned();
-    if path == page_path {
-        Some(PageMeta {
-            title,
-            description: description.clone(),
-            index: true,
-            structured_data: Some(json!({
-                "@context": "https://schema.org",
-                "@type": "WebApplication",
-                "name": text.diacritization.name,
-                "url": format!("{origin}{page_path}"),
-                "description": description,
-                "inLanguage": locale.code(),
-                "applicationCategory": "UtilitiesApplication",
-                "operatingSystem": "Any",
-                "browserRequirements": "Requires JavaScript",
-                "isAccessibleForFree": true,
-                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-                "isPartOf": {"@type": "WebSite", "name": text.site_name, "url": format!("{origin}/")},
-            })),
-        })
-    } else if path.starts_with(&format!("{page_path}/")) {
-        Some(PageMeta::private(title, description))
-    } else {
-        None
-    }
+    PageMeta::tool(
+        cx,
+        locale,
+        origin,
+        &href!(page).resolve(cx),
+        locale.text().diacritization.name,
+        locale.text().diacritization.description.to_owned(),
+        "UtilitiesApplication",
+    )
 }
 
 /// One container holds the input and the output side by side, as in a translation tool. One model
@@ -115,7 +91,7 @@ pub(super) async fn editor(
     locale: Locale,
     initial: Option<crate::queue::JobId>,
 ) -> Result<impl View> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     let document = initial.as_ref().and_then(|id| tool.queue.result(id));
     let source = document
         .as_ref()
@@ -132,11 +108,11 @@ pub(super) async fn editor(
         .map_or_else(String::new, ToString::to_string);
     let initial_url = initial
         .as_ref()
-        .map(|id| href!(jobs::job::page, jobs::job::Id(id.clone())).resolve(cx));
+        .map(|id| href!(jobs::job::page, id: id.clone()).resolve(cx));
     let cancel_url = initial
         .as_ref()
         .filter(|id| jobs::job::owns_job(cx, id))
-        .map(|id| href!(jobs::job::cancel, jobs::job::Id(id.clone())).resolve(cx));
+        .map(|id| href!(jobs::job::cancel, id: id.clone()).resolve(cx));
     let job = signal(cx, || initial_job.clone());
     let restore_source = initial.is_some() && document.is_none();
     drop(document);
@@ -178,6 +154,7 @@ pub(super) async fn editor(
 
 #[component]
 async fn input_form(
+    cx: &Cx,
     locale: Locale,
     source: String,
     model: Model,
@@ -272,7 +249,7 @@ async fn input_form(
 /// The text: a borderless field under the tabs, with a small line at its foot: while the text
 /// already has diacritics, a note that they will be replaced, then the character count.
 #[component]
-async fn text_input(locale: Locale, source: String) -> Result<impl View> {
+async fn text_input(cx: &Cx, locale: Locale, source: String) -> Result<impl View> {
     let text = &locale.text().diacritization;
     let count = source.chars().count();
     let marked = has_marks(&source);
@@ -331,7 +308,7 @@ fn has_marks(text: &str) -> bool {
 }
 
 #[component]
-async fn document_input(locale: Locale) -> Result<impl View> {
+async fn document_input(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().diacritization;
     Ok(view! {
         <div id="diacritize-document-panel" class="diacritize-panel" hidden=(true)>
@@ -355,7 +332,7 @@ async fn document_input(locale: Locale) -> Result<impl View> {
 
 /// What to diacritize: plain underline tabs across the top of the input panel.
 #[component]
-async fn mode_tabs(locale: Locale) -> Result<impl View> {
+async fn mode_tabs(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().diacritization;
     Ok(view! {
         <fieldset class="diacritize-top diacritize-modes">
@@ -390,7 +367,7 @@ async fn mode_tabs(locale: Locale) -> Result<impl View> {
 #[component]
 async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View> {
     let text = &locale.text().diacritization;
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     let shakkelha = tool.model_available(Model::Shakkelha);
     let catt = tool.model_available(Model::Catt);
     Ok(view! {
@@ -405,7 +382,7 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
                 <input
                     type="radio"
                     name="model"
-                    value="shakkelha"
+                    value=(Model::Shakkelha.as_str())
                     checked=(model == Model::Shakkelha)
                     disabled=(!shakkelha)
                 >
@@ -415,28 +392,12 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
                 <input
                     type="radio"
                     name="model"
-                    value="catt"
+                    value=(Model::Catt.as_str())
                     checked=(model == Model::Catt)
                     disabled=(!catt)
                 >
                 <bdi lang="en" dir="ltr">(text.catt)</bdi>
             </label>
         </fieldset>
-    })
-}
-
-#[component]
-pub(super) async fn tool_hero(locale: Locale, lead: bool) -> Result<impl View> {
-    let text = &locale.text().diacritization;
-    Ok(view! {
-        <section class="tool-hero">
-            <div class="container">
-                <p class="crumbs"><a href=(href!(super::home))>(text.all_tools)</a></p>
-                <h1>(text.name)</h1>
-                if lead {
-                    <p class="lead">(text.description)</p>
-                }
-            </div>
-        </section>
     })
 }

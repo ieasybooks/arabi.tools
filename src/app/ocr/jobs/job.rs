@@ -1,26 +1,21 @@
 //! One OCR job: its upload, its live status page and its downloads.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
     asset::{Asset, asset, asset_config},
-    context::{Cx, app_context},
-    cookie::{Cookies, cookie, cookies, time},
+    context::{Cx, context},
+    cookie::{Cookie, Cookies, SameSite, cookies, time},
     icon::icon,
     router::{
         StatusCode,
-        content::{
-            Json,
-            multipart::{Field, Multipart},
-        },
-        error::{RouterErrorExt, not_found},
-        href, module_param, page, path_param, route,
+        content::{Json, multipart::Multipart},
+        error::RouterErrorExt,
+        href, module_param, page, route,
     },
-    runtime::{connected, shard},
-    view::{View, ViewExt, component, emit, live, view},
+    runtime::shard,
+    view::{View, component, view},
 };
 
 use super::{COOKIE, Reply, rejected, unavailable};
@@ -29,10 +24,8 @@ use crate::app::ocr;
 use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
-use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
-use crate::tools::ocr::{
-    Document, DocumentProblem, Engine, MAX_UPLOAD_BYTES, Ocr, UploadedDocument, download_name,
-};
+use crate::result_controls::{self, CopyAll, DownloadLink};
+use crate::tools::ocr::{Document, DocumentProblem, Engine, Ocr, UploadedDocument, download_name};
 
 const PDF_MODULE: Asset = asset!("../../vendor/pdfjs/pdf.min.mjs");
 const PDF_WORKER: Asset = asset!("../../vendor/pdfjs/pdf.worker.min.mjs");
@@ -45,53 +38,25 @@ const PDF_RESOURCES: &[(&str, Asset)] = &[
     ),
 ];
 
-module_param!(pub id: JobId, error = not_found);
-
-/// How often an idle status page is sent again, so proxies keep its connection open.
-const HEARTBEAT: Duration = Duration::from_secs(30);
+module_param!(pub id: JobId else not_found);
 
 #[page]
 pub(super) async fn page(cx: &Cx) -> Result<impl View> {
-    let id = path_param::<Id>(cx)?.clone();
+    let id = id(cx)?.clone();
     let locale = Locale::of(cx);
     crate::workspace::private_response(cx);
-    let exists = app_context::<Ocr>(cx).queue.contains(&id);
+    let watch = context::<Ocr>(cx).queue.watch(&id);
+    let exists = watch.is_some();
+    let updates = crate::workspace::live_job(cx, id, watch, move |id, status| {
+        view! { job_status(locale: locale, id: id, status: status, embedded: false) }
+    });
     Ok(view! {
-        <script src=(COPY_SCRIPT) defer=(true)></script>
-        <script src=(SEARCH_SCRIPT) defer=(true)></script>
-        <script src=(ocr::REVIEW_SCRIPT) defer=(true)></script>
-        ocr::tool_hero(locale: locale, lead: false)
+        crate::workspace::review_scripts(review: ocr::REVIEW_SCRIPT, upload: false)
+        crate::app::tool_hero(locale: locale, name: locale.text().ocr.name, lead: None)
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
-                    (live! {
-                        let mut watch = app_context::<Ocr>(cx)
-                            .queue
-                            .watch(&id)
-                            .ok_or_not_found()?;
-                        loop {
-                            let status = watch.status();
-                            let finished = status.is_finished();
-                            let token = emit! {
-                                job_status(
-                                    locale: locale,
-                                    id: id.clone(),
-                                    status: status,
-                                    embedded: false
-                                )
-                            }?;
-                            if finished || !connected(cx) {
-                                drop(watch);
-                                break Ok(token);
-                            }
-                            tokio::select! {
-                            changed = watch.changed() => if !changed {
-                                break Ok(token);
-                            },
-                            () = tokio::time::sleep(HEARTBEAT) => {}
-                        }
-                        }
-                    })
+                    (updates)
                 } else {
                     (StatusCode::NOT_FOUND)
                     <p class="notice">(locale.text().workspace.missing)</p>
@@ -101,55 +66,17 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
                 }
             </div>
         </section>
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
     })
 }
 
 /// A job link is the existing read capability. The shard observes it without starting another job.
 #[shard("/ocr/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
-    crate::workspace::private_response(cx);
     let locale = Locale::of(cx);
-    let id = if job.is_empty() {
-        None
-    } else {
-        Some(job.parse::<JobId>().map_err(|_| not_found())?)
-    };
-    Ok(view! {
-        cx =>
-        if let Some(id) = id {
-            (live! {
-                let Some(mut watch) = app_context::<Ocr>(cx).queue.watch(&id) else {
-                    return emit! {
-                        <div data-job-id=(id.to_string()) data-phase="missing">
-                            <p class="status">(locale.text().workspace.missing)</p>
-                        </div>
-                    };
-                };
-                loop {
-                    let status = watch.status();
-                    let finished = status.is_finished();
-                    let token = emit! {
-                        job_status(
-                            locale: locale,
-                            id: id.clone(),
-                            status: status,
-                            embedded: true
-                        )
-                    }?;
-                    if finished || !connected(cx) {
-                        drop(watch);
-                        break Ok(token);
-                    }
-                    tokio::select! {
-                        changed = watch.changed() => if !changed { break Ok(token); },
-                        () = tokio::time::sleep(HEARTBEAT) => {}
-                    }
-                }
-            })
-        }
-    }
-    .boxed())
+    let queue = &context::<Ocr>(cx).queue;
+    crate::workspace::observe(cx, &job, queue, move |id, status| {
+        view! { job_status(locale: locale, id: id, status: status, embedded: true) }
+    })
 }
 
 fn status_message(locale: Locale, status: &Status<Document>) -> String {
@@ -177,19 +104,7 @@ async fn job_status(
     let text = &locale.text().ocr;
     let finished = status.is_finished();
     let message = status_message(locale, &status);
-    let phase = match &status {
-        Status::Reserved => "reserved",
-        Status::Waiting { .. } => "queued",
-        Status::Running { .. } => "processing",
-        Status::Done(_) => "completed",
-        Status::Failed | Status::Cancelled(_) => "failed",
-    };
-    let (state, state_icon) = match &status {
-        Status::Reserved | Status::Waiting { .. } => ("waiting", Some(icons::WAITING)),
-        Status::Running { .. } => ("running", None),
-        Status::Done(_) => ("done", Some(icons::DONE)),
-        Status::Failed | Status::Cancelled(_) => ("failed", Some(icons::FAILED)),
-    };
+    let (phase, state, state_icon) = crate::workspace::job_state(&status);
     let pages = match &status {
         Status::Running { pages, .. } => *pages,
         _ => None,
@@ -248,7 +163,7 @@ async fn job_status(
             } else if !embedded {
                 // The job's own page has no input to carry the line before a result.
                 // Never guess an engine before one is recorded on the job.
-                let ocr = app_context::<Ocr>(cx);
+                let ocr = context::<Ocr>(cx);
                 let note = match ocr.job_engine(&id) {
                     Some(engine) => locale.ocr_privacy(engine),
                     None => locale.ocr_privacy_pending(),
@@ -282,7 +197,7 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
     let labels = serde_json::to_string(review)?;
     let resources = PDF_RESOURCES
         .iter()
-        .map(|(name, asset)| (*name, asset_config(cx).resolve(*asset)))
+        .map(|(name, asset)| (*name, asset_config(cx).resolve(cx, *asset)))
         .collect::<std::collections::BTreeMap<_, _>>();
     let resources = serde_json::to_string(&resources)?;
     let all_blank = document
@@ -292,15 +207,15 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
     let downloads = vec![
         DownloadLink {
             label: text.download_text,
-            href: href!(download_text, Id(id.clone())).resolve(cx),
+            href: href!(download_text, id: id.clone()).resolve(cx),
         },
         DownloadLink {
             label: text.download_docx,
-            href: href!(download_docx, Id(id.clone())).resolve(cx),
+            href: href!(download_docx, id: id.clone()).resolve(cx),
         },
         DownloadLink {
             label: text.download_json,
-            href: href!(download_json, Id(id.clone())).resolve(cx),
+            href: href!(download_json, id: id.clone()).resolve(cx),
         },
     ];
     Ok(view! {
@@ -337,7 +252,7 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
 }
 
 #[component]
-async fn text_panel(locale: Locale, document: Arc<Document>) -> Result<impl View> {
+async fn text_panel(cx: &Cx, locale: Locale, document: Arc<Document>) -> Result<impl View> {
     let text = &locale.text().ocr;
     let review = &text.review;
     Ok(view! {
@@ -376,7 +291,7 @@ async fn text_panel(locale: Locale, document: Arc<Document>) -> Result<impl View
 /// The viewer's one toolbar, over both columns: above the source, the Original/Text switch on
 /// narrow screens, the page navigator, then the zoom; above the text, the search.
 #[component]
-async fn review_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
+async fn review_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
     let page_error_id = format!("ocr-page-error-{id}");
     Ok(view! {
         <div class="result-toolbar ocr-toolbar" data-ocr-controls="" hidden=(true)>
@@ -405,7 +320,7 @@ async fn review_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl
 /// The navigator runs in the page's direction, each number isolated left to right, so Arabic reads
 /// it from the right as English does from the left: previous, this page, its total, next.
 #[component]
-async fn page_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
+async fn page_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     let page_error_id = format!("ocr-page-error-{id}");
     Ok(view! {
@@ -477,7 +392,7 @@ async fn page_controls(locale: Locale, id: JobId, pages: usize) -> Result<impl V
 /// opens the two fit choices (the one in use pressed and checked) and the two zoom steps. The steps
 /// keep the menu open, so the zoom can change by several steps while the button shows it.
 #[component]
-async fn zoom_controls(locale: Locale) -> Result<impl View> {
+async fn zoom_controls(cx: &Cx, locale: Locale) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     Ok(view! {
         <div class="ocr-zoom" data-ocr-zoom="" hidden=(true)>
@@ -516,7 +431,7 @@ async fn zoom_controls(locale: Locale) -> Result<impl View> {
 }
 
 #[component]
-async fn source_panel(locale: Locale, id: JobId) -> Result<impl View> {
+async fn source_panel(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     Ok(view! {
         <section class="ocr-source-panel">
@@ -538,7 +453,7 @@ async fn source_panel(locale: Locale, id: JobId) -> Result<impl View> {
 }
 
 #[component]
-async fn source_picker(locale: Locale, id: JobId) -> Result<impl View> {
+async fn source_picker(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     let source_error_id = format!("ocr-source-error-{id}");
     Ok(view! {
@@ -580,24 +495,22 @@ async fn source_picker(locale: Locale, id: JobId) -> Result<impl View> {
 }
 
 /// Resolves an uncertain upload without releasing receiving or accepted work.
-#[route(POST "./recover")]
+#[route(POST "./recover", with(crate::app::upload::limit()))]
 pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
     crate::workspace::private_response(cx);
-    let retry = app_context::<Ocr>(cx)
-        .queue
-        .recover_upload(path_param::<Id>(cx)?);
+    let retry = context::<Ocr>(cx).queue.recover_upload(id(cx)?);
     Ok(Json(Reply::Recovery { retry }))
 }
 
 /// Receives one file, validates its contents and page count, then queues the job.
-#[route(POST "./document")]
+#[route(POST "./document", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let locale = Locale::of(cx);
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     if !ocr.is_available() {
         return Ok(unavailable(cx));
     }
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     let reservation = match ocr.queue.begin_upload(id) {
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -647,18 +560,19 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     Ok(
         match ocr.submit(reservation, upload, download_name(&file_name), engine) {
             Ok(()) => {
-                cookies(cx).add(cookie! {
-                    COOKIE = id.to_string();
-                    HttpOnly;
-                    SameSite = Lax;
-                    Path = "/";
-                    MaxAge = time::Duration::hours(4)
-                });
+                cookies(cx).add(
+                    Cookie::build((COOKIE, id.to_string()))
+                        .path("/")
+                        .same_site(SameSite::Lax)
+                        .http_only(true)
+                        .max_age(time::Duration::hours(4))
+                        .build(),
+                );
                 (
                     StatusCode::OK,
                     Json(Reply::Next {
                         job_id: id.to_string(),
-                        next: href!(page, Id(id.clone())).resolve(cx),
+                        next: href!(page, id: id.clone()).resolve(cx),
                     }),
                 )
             }
@@ -687,15 +601,7 @@ async fn receive(
                 if engine.is_some() {
                     return Ok(Err(UploadProblem::InvalidModel));
                 }
-                // Model identifiers are short; never collect an arbitrary multipart field.
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    if bytes.len() + chunk.len() > 32 {
-                        return Ok(Err(UploadProblem::InvalidModel));
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                let Ok(value) = String::from_utf8(bytes) else {
+                let Some(value) = crate::app::upload::model(&mut field).await? else {
                     return Ok(Err(UploadProblem::InvalidModel));
                 };
                 let Ok(chosen) = value.trim().parse::<Engine>() else {
@@ -718,7 +624,8 @@ async fn receive(
                     Ok(document) => document,
                     Err(problem) => return Ok(Err(UploadProblem::Document(problem))),
                 };
-                if !save(&mut field, &document.path).await? {
+                let file = tokio::fs::File::create(&document.path).await?;
+                if !crate::app::upload::save(&mut field, file).await? {
                     return Ok(Err(UploadProblem::Document(DocumentProblem::TooLarge)));
                 }
                 received = Some((document, name));
@@ -735,20 +642,6 @@ async fn receive(
     Ok(received
         .map(|(document, name)| (document, name, engine))
         .ok_or(UploadProblem::Document(DocumentProblem::Missing)))
-}
-
-async fn save(field: &mut Field<'_>, path: &std::path::Path) -> Result<bool> {
-    let mut file = tokio::fs::File::create(path).await?;
-    let mut size = 0;
-    while let Some(chunk) = field.chunk().await? {
-        size += chunk.len() as u64;
-        if size > MAX_UPLOAD_BYTES {
-            return Ok(false);
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(true)
 }
 
 #[route(GET "./document.txt")]
@@ -785,6 +678,6 @@ async fn download_json(cx: &Cx) -> Result<Download> {
 }
 
 fn finished(cx: &Cx) -> Result<Arc<Document>> {
-    let id = path_param::<Id>(cx)?;
-    Ok(app_context::<Ocr>(cx).queue.result(id).ok_or_not_found()?)
+    let id = id(cx)?;
+    Ok(context::<Ocr>(cx).queue.result(id).ok_or_not_found()?)
 }

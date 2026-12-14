@@ -10,10 +10,12 @@ use serde::Deserialize;
 use tafrigh::audio::Decoder;
 use tafrigh::output::{BuiltinFormat, OutputWriter};
 use tafrigh::segment::silero::{SileroConfig, SileroSegmenter};
+use tafrigh::segment::{SegmentationSession, Segmenter};
 use tafrigh::{ChunkOptions, ChunkedTranscriber, Segment, TranscribeEvent, Transcriber};
 use tafrigh_wit::{WitConfig, WitRecognizer};
 use tempfile::TempPath;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::queue::{Queue, Rejection, Slots, Upload};
 
@@ -34,10 +36,12 @@ pub struct Transcription {
 }
 
 /// A language that recordings can be transcribed in.
+#[derive(Clone)]
 pub struct Language {
     /// Wit's language code, e.g. `ar`.
     pub code: String,
-    transcriber: Arc<ChunkedTranscriber>,
+    segmenter: Arc<dyn Segmenter>,
+    recognizer: Arc<WitRecognizer>,
     max_duration: Duration,
 }
 
@@ -92,9 +96,15 @@ impl Transcription {
         max_duration: Duration,
         slots: &Slots,
     ) -> anyhow::Result<Self> {
-        let decoder = Decoder::default();
-        decoder.check().await.context("ffmpeg is required")?;
-        let segmenter = SileroSegmenter::new(SileroConfig::default())?;
+        Decoder::default()
+            .check()
+            .await
+            .context("ffmpeg is required")?;
+        let segmenter = Arc::new(SileroSegmenter::new(SileroConfig {
+            // Keep the site's existing speech boundaries across Tafrigh's default change.
+            threshold: 0.5,
+            ..SileroConfig::default()
+        })?);
         let mut configured = Vec::new();
         for (code, wit) in languages {
             let recognizer = WitRecognizer::new(wit)
@@ -106,14 +116,15 @@ impl Transcription {
                     recognizer.language()
                 );
             }
-            let transcriber =
-                ChunkedTranscriber::new(segmenter.clone(), recognizer, ChunkOptions::default())?
-                    .with_decoder(decoder.clone());
-            configured.push(Language {
+            let language = Language {
                 code,
-                transcriber: Arc::new(transcriber),
+                segmenter: segmenter.clone(),
+                recognizer: Arc::new(recognizer),
                 max_duration,
-            });
+            };
+            // Check Wit's audio limit against the chunk and padding sizes at startup.
+            language.recording()?;
+            configured.push(language);
         }
         Ok(Self {
             queue: Queue::new(limits(), slots).with_tool("transcription"),
@@ -135,7 +146,35 @@ impl Transcription {
     }
 }
 
+// Tafrigh holds its segmenter for the lifetime of the blocking producer, including
+// startup and decoder cleanup. Its last receiver drops once that work has stopped.
+struct RecordingSegmenter {
+    inner: Arc<dyn Segmenter>,
+    _producer: watch::Receiver<()>,
+}
+
+impl Segmenter for RecordingSegmenter {
+    fn begin(&self) -> tafrigh::Result<Box<dyn SegmentationSession>> {
+        self.inner.begin()
+    }
+}
+
 impl Language {
+    fn recording(&self) -> tafrigh::Result<(ChunkedTranscriber, watch::Sender<()>)> {
+        let (producer, guard) = watch::channel(());
+        let segmenter = RecordingSegmenter {
+            inner: Arc::clone(&self.segmenter),
+            _producer: guard,
+        };
+        let options = ChunkOptions {
+            resend_gaps: Some(Duration::from_secs(1)),
+            ..ChunkOptions::default()
+        };
+        let transcriber =
+            ChunkedTranscriber::new(segmenter, Arc::clone(&self.recognizer), options)?;
+        Ok((transcriber, producer))
+    }
+
     /// Queues `audio` for transcription in this language. The file is deleted as soon as the job
     /// ends, however it ends.
     pub fn submit(
@@ -144,17 +183,16 @@ impl Language {
         audio: TempPath,
         name: String,
     ) -> Result<(), Rejection> {
-        let transcriber = Arc::clone(&self.transcriber);
-        let language = self.code.clone();
-        let max_duration = self.max_duration;
-        upload
-            .with_engine(self.code.as_str())
-            .submit(move |progress| async move {
+        let language = self.clone();
+        upload.with_engine(self.code.as_str()).submit_cancellable(
+            move |progress, cancellation| async move {
+                let max_duration = language.max_duration;
+                let (transcriber, producer) = language.recording()?;
                 let tracker = Mutex::new(Tracker::default());
-                let (limit_exceeded, mut exceeded) = watch::channel(false);
+                let exceeded = CancellationToken::new();
                 let report = |event: TranscribeEvent| {
                     if exceeds_duration_limit(&event, max_duration) {
-                        limit_exceeded.send_replace(true);
+                        exceeded.cancel();
                         return;
                     }
                     let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
@@ -164,33 +202,30 @@ impl Language {
                 };
                 let segments = tokio::select! {
                     biased;
-                    _ = exceeded.wait_for(|exceeded| *exceeded) => {
-                        bail!("decoded audio exceeds the {max_duration:?} duration limit");
-                    }
+                    () = cancellation.cancelled() => Err(tafrigh::Error::Cancelled),
+                    () = exceeded.cancelled() => Err(tafrigh::Error::Cancelled),
                     result = transcriber.transcribe(&audio, &report) => result,
                 };
+                // Dropping the transcription future stops Wit requests and closes the
+                // chunk channel. Do not release the file or slot until the producer exits.
+                drop(transcriber);
+                producer.closed().await;
                 // A final decoded event can arrive in the same poll as transcription completes.
                 ensure!(
-                    !*exceeded.borrow(),
+                    !exceeded.is_cancelled(),
                     "decoded audio exceeds the {max_duration:?} duration limit"
                 );
                 let segments = segments?;
                 drop(audio);
-                render(name, language, &segments)
-            })
+                render(name, language.code, &segments)
+            },
+        )
     }
 }
 
 /// Whether `file_name` ends in one of the accepted [`EXTENSIONS`].
 pub fn has_accepted_extension(file_name: &str) -> bool {
-    Path::new(file_name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            EXTENSIONS
-                .iter()
-                .any(|accepted| extension.eq_ignore_ascii_case(accepted))
-        })
+    super::accepted_extension(file_name, &EXTENSIONS).is_some()
 }
 
 /// The name for a downloaded transcript, cleaned of characters that do not belong in file names.
@@ -279,26 +314,36 @@ fn render(name: String, language: String, segments: &[Segment]) -> anyhow::Resul
         name,
         language,
         text: std::fs::read_to_string(text)?,
-        cues: cues(&srt),
+        cues: cues(&srt, &written.segments)?,
         srt,
     })
 }
 
-/// Reads the cues back from SRT as tafrigh writes it: each cue's number, time range and text,
-/// with a blank line after each cue.
-fn cues(srt: &str) -> Vec<Cue> {
-    srt.split("\n\n")
-        .map(|block| block.trim_matches('\n'))
-        .filter_map(|block| {
-            let mut lines = block.lines().skip(1);
-            let (start, end) = lines.next()?.split_once(" --> ")?;
-            Some(Cue {
-                start: start.to_owned(),
-                end: end.to_owned(),
-                text: lines.collect::<Vec<_>>().join(" "),
-            })
-        })
-        .collect()
+/// Use tafrigh's exact SRT times and its compacted segments as cue boundaries.
+/// Blank lines in a recognized utterance are part of that cue.
+fn cues(mut srt: &str, segments: &[Segment]) -> anyhow::Result<Vec<Cue>> {
+    let mut cues = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let (_, block) = srt.split_once('\n').context("missing SRT cue number")?;
+        let (times, body) = block.split_once('\n').context("missing SRT cue times")?;
+        let (start, end) = times.split_once(" --> ").context("invalid SRT cue times")?;
+        let text = segment.text.trim();
+        srt = body
+            .strip_prefix(text)
+            .and_then(|rest| rest.strip_prefix("\n\n"))
+            .context("SRT cue differs from its transcript segment")?;
+        cues.push(Cue {
+            start: start.to_owned(),
+            end: end.to_owned(),
+            text: text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        });
+    }
+    ensure!(srt.is_empty(), "unexpected extra SRT cues");
+    Ok(cues)
 }
 
 /// Estimates a transcription's progress from tafrigh's events.
@@ -352,7 +397,145 @@ impl Tracker {
 
 #[cfg(test)]
 mod tests {
+    use tafrigh::segment::SpeechSpan;
+    use tokio::sync::oneshot;
+
     use super::*;
+
+    #[derive(Clone, Copy)]
+    enum Stop {
+        Shutdown,
+        DurationCutoff,
+    }
+
+    struct Gate {
+        entered: oneshot::Sender<()>,
+        resume: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl Gate {
+        fn block(self) {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    // Hold tafrigh's blocking producer during startup or after its first decoded event.
+    struct GatedSegmenter {
+        gate: Mutex<Option<Gate>>,
+        stop: Stop,
+    }
+
+    impl Segmenter for GatedSegmenter {
+        fn begin(&self) -> tafrigh::Result<Box<dyn SegmentationSession>> {
+            let gate = self.gate.lock().unwrap().take().unwrap();
+            if matches!(self.stop, Stop::Shutdown) {
+                gate.block();
+                return Err(tafrigh::Error::Cancelled);
+            }
+            Ok(Box::new(GatedSession {
+                gate: Some(gate),
+                first: true,
+            }))
+        }
+    }
+
+    struct GatedSession {
+        gate: Option<Gate>,
+        first: bool,
+    }
+
+    impl SegmentationSession for GatedSession {
+        fn push(&mut self, _: &[f32], _: &mut Vec<SpeechSpan>) -> tafrigh::Result<()> {
+            if self.first {
+                self.first = false;
+                return Ok(());
+            }
+            self.gate.take().unwrap().block();
+            Err(tafrigh::Error::Cancelled)
+        }
+
+        fn finish(&mut self, _: &mut Vec<SpeechSpan>) -> tafrigh::Result<()> {
+            Ok(())
+        }
+
+        fn retain_from(&self) -> usize {
+            0
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_native_transcription() -> anyhow::Result<()> {
+        verify_native_drain(Stop::Shutdown).await
+    }
+
+    #[tokio::test]
+    async fn duration_cutoff_waits_for_native_transcription() -> anyhow::Result<()> {
+        verify_native_drain(Stop::DurationCutoff).await
+    }
+
+    async fn verify_native_drain(stop: Stop) -> anyhow::Result<()> {
+        let (entered, started) = oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let segmenter = GatedSegmenter {
+            gate: Mutex::new(Some(Gate { entered, resume })),
+            stop,
+        };
+        let mut config = WitConfig::new(["test"]);
+        config.audio_format = tafrigh_wit::AudioFormat::Wav;
+        config.language = Some("ar".into());
+        let recognizer = WitRecognizer::new(config).await?;
+        let language = Language {
+            code: "ar".into(),
+            segmenter: Arc::new(segmenter),
+            recognizer: Arc::new(recognizer),
+            max_duration: Duration::ZERO,
+        };
+        let queue = Queue::new(limits(), &Slots::new(1));
+        let id = queue.reserve(None, None).unwrap();
+        let mut watch = queue.watch(&id).unwrap();
+        let audio = tempfile::NamedTempFile::new()?.into_temp_path();
+        std::fs::copy("tests/fixtures/speech.mp3", &audio)?;
+        let original = audio.to_path_buf();
+        language
+            .submit(queue.begin_upload(&id).unwrap(), audio, "recording".into())
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), started).await??;
+
+        let early_finish = tokio::time::timeout(Duration::from_millis(200), async {
+            if matches!(stop, Stop::Shutdown) {
+                queue.shutdown(Duration::ZERO).await;
+            } else {
+                while !watch.status().is_finished() {
+                    assert!(watch.changed().await);
+                }
+            }
+        })
+        .await
+        .is_ok();
+        let retained_input = original.exists();
+        release.send(())?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            queue.shutdown(Duration::from_secs(3)),
+        )
+        .await?;
+
+        assert!(
+            !early_finish,
+            "queue finished while the producer was blocked"
+        );
+        assert!(
+            retained_input,
+            "input deleted while the producer was blocked"
+        );
+        assert!(!original.exists(), "input leaked after shutdown");
+        if matches!(stop, Stop::DurationCutoff) {
+            let failure = queue.failure(&id).unwrap();
+            assert!(failure.to_string().contains("duration limit"), "{failure}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn cues_match_the_srt_file() -> anyhow::Result<()> {
@@ -377,6 +560,22 @@ mod tests {
         let last = transcript.cues.last().unwrap();
         assert_eq!(last.end, "01:02:05,125");
         assert_eq!(last.text, "وقد حفظت لنا كتب التراث كثيرا من شواهدها");
+        Ok(())
+    }
+
+    #[test]
+    fn cues_preserve_words_after_blank_lines_inside_a_single_utterance() -> anyhow::Result<()> {
+        let segments = [
+            Segment::new(0.25, 1.5, "أولاً\n\nثم\nثانياً"),
+            Segment::new(1.5, 2.0, "أخيراً"),
+        ];
+        let transcript = render("lesson".into(), "ar".into(), &segments)?;
+        assert_eq!(transcript.text, "أولاً\n\nثم\nثانياً\nأخيراً\n");
+        assert!(transcript.srt.contains("أولاً\n\nثم\nثانياً\n\n2\n"));
+        assert_eq!(transcript.cues.len(), 2);
+        assert_eq!(transcript.cues[0].text, "أولاً ثم ثانياً");
+        assert_eq!(transcript.cues[1].start, "00:00:01,500");
+        assert_eq!(transcript.cues[1].text, "أخيراً");
         Ok(())
     }
 

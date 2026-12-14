@@ -4,7 +4,7 @@ use serde::Deserialize;
 use topcoat::{
     Result,
     context::Cx,
-    cookie::{Cookies, cookie, cookies, time::Duration},
+    cookie::{Cookie, Cookies, SameSite, cookies, time::Duration},
     router::{
         content::Form,
         error::{SeeOther, see_other},
@@ -23,12 +23,13 @@ struct Choice {
 #[route(POST)]
 pub(super) async fn switch(cx: &Cx, Form(choice): Form<Choice>) -> Result<SeeOther> {
     if let Some(locale) = Locale::from_code(&choice.lang) {
-        cookies(cx).add(cookie! {
-            COOKIE = locale.code();
-            Path = "/";
-            SameSite = Lax;
-            MaxAge = Duration::days(365)
-        });
+        cookies(cx).add(
+            Cookie::build((COOKIE, locale.code()))
+                .path("/")
+                .same_site(SameSite::Lax)
+                .max_age(Duration::days(365))
+                .build(),
+        );
     }
     Ok(see_other(local_path(&choice.back)))
 }

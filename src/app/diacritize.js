@@ -1,7 +1,6 @@
 // One state owns submission, observation and cancellation. Source text stays in the DOM.
 (() => {
   const app = window.arabiTools;
-  const terminal = new Set(['completed', 'failed', 'cancelled', 'missing']);
   const active = new Set(['reserving', 'uploading', 'validating', 'submitting', 'observing', 'reserved', 'queued', 'processing', 'cancelling', 'cancel-unconfirmed']);
   app.mount('[data-workspace="diacritization"]', root => {
     const form = root.querySelector('#diacritize-form');
@@ -28,7 +27,6 @@
     app.store(attemptKey, null);
     let state = { phase: 'idle', job: null };
     let generation = 0;
-    let request = null;
     let disposed = false;
     let restoreSource = root.dataset.restoreSource === 'true';
     const locked = () => active.has(state.phase);
@@ -36,6 +34,7 @@
     const current = run => !disposed && run === generation;
     const updateFile = app.fileSelection(form, documentButton, locked, problem => {
       clearError();
+      updatePrevious();
       if (problem) { file.setAttribute('aria-invalid', 'true'); showError(problem); }
     }, lifetime.signal);
 
@@ -115,34 +114,9 @@
         if (mode) mode.checked = true;
       } catch { /* Old or unavailable preferences use the page defaults. */ }
     }
-    function post(url, body, upload = false) {
-      return new Promise((resolve, reject) => {
-        const run = generation;
-        const xhr = new XMLHttpRequest();
-        request = xhr;
-        xhr.open('POST', url);
-        xhr.responseType = 'json';
-        if (upload) {
-          xhr.upload.onprogress = event => {
-            if (current(run) && state.phase === 'uploading' && event.lengthComputable) transition('uploading', form.dataset.uploading, Math.round(event.loaded / event.total * 100));
-          };
-          xhr.upload.onload = () => { if (current(run) && state.phase === 'uploading') transition('validating', form.dataset.validating); };
-        }
-        const finish = () => { if (request === xhr) request = null; };
-        xhr.onload = () => {
-          finish();
-          if (xhr.response?.error) reject(xhr.response);
-          else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
-          else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
-          else reject({ error: form.dataset.failed, uncertain: true });
-        };
-        xhr.onerror = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
-        xhr.onabort = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
-        xhr.send(body);
-      });
-    }
+    const { post, abort } = app.submissions(form, lifetime.signal, () => state.phase === 'uploading', transition);
     const observer = app.observeWorkspace(root, (phase, message, result, update) => {
-      if (cancellationPending() && !terminal.has(phase)) return;
+      if (cancellationPending() && !app.isTerminal(phase)) return;
       if (result && restoreSource) {
         source.value = result.dataset.source || '';
         models.find(input => input.value === result.dataset.modelValue).checked = true;
@@ -153,7 +127,7 @@
         const explanation = root.querySelector('.source-needed');
         if (explanation) explanation.hidden = result.dataset.mode === 'text';
       }
-      if (terminal.has(phase)) {
+      if (app.isTerminal(phase)) {
         attempt = null;
         app.store(attemptKey, null);
         clearError();
@@ -163,9 +137,19 @@
     });
     // A job the server may have accepted stays observed even while its cancellation is
     // pending or unconfirmed, so it stays alive and a completion can still win in place.
-    function observe(chosenFile) {
+    function observe(chosenFile, options) {
       if (!cancellationPending()) transition('observing', form.dataset.observing);
-      observer.watch(state.job, chosenFile);
+      observer.watch(state.job, chosenFile, options);
+    }
+    function reservationFailed(failure) {
+      if (failure?.uncertain) {
+        transition('cancel-unconfirmed');
+        showError(form.dataset.cancelFailed);
+      } else {
+        // A definitive refusal leaves no job to cancel.
+        transition('failed');
+        showError(failure?.error || form.dataset.failed, failure?.job);
+      }
     }
     async function cancelJob() {
       if (!locked() || state.phase === 'cancelling') return;
@@ -181,8 +165,8 @@
           if (!current(run)) return;
           state.job = pending;
           observer.reserve(pending);
-        } catch {
-          if (current(run)) { transition('cancel-unconfirmed'); showError(form.dataset.cancelFailed); }
+        } catch (failure) {
+          if (current(run)) reservationFailed(failure);
           return;
         }
       }
@@ -193,8 +177,8 @@
         if (!current(run)) return;
         // Aborting a partial upload can remove its reservation. Let the HTTP
         // cancellation acknowledge this job before ending the transfer.
-        request?.abort();
-        if (terminal.has(state.phase)) return;
+        abort();
+        if (app.isTerminal(state.phase)) return;
         attempt = null;
         app.store(attemptKey, null);
         if (reply.cancelled) {
@@ -205,15 +189,20 @@
           observer.watch({ ...pending, ...reply });
         }
       } catch {
-        if (!current(run) || terminal.has(state.phase)) return;
+        if (!current(run) || app.isTerminal(state.phase)) return;
         transition('cancel-unconfirmed');
         showError(form.dataset.cancelFailed, pending.next);
       }
     }
     cancel.addEventListener('click', () => { void cancelJob(); }, { signal: lifetime.signal });
-    source.addEventListener('input', updateCount, { signal: lifetime.signal });
-    for (const input of modes) input.addEventListener('change', () => { showMode(); rememberChoice(); }, { signal: lifetime.signal });
-    for (const input of models) input.addEventListener('change', () => { clearError(); rememberChoice(); }, { signal: lifetime.signal });
+    function updatePrevious() {
+      observer.markPrevious(result =>
+        result.mode === form.elements.input_mode.value && result.modelValue === form.elements.model.value &&
+        (result.mode === 'text' ? result.source === source.value : app.sources.get(result.jobId) === file.files[0]));
+    }
+    source.addEventListener('input', () => { updateCount(); updatePrevious(); }, { signal: lifetime.signal });
+    for (const input of modes) input.addEventListener('change', () => { showMode(); rememberChoice(); updatePrevious(); }, { signal: lifetime.signal });
+    for (const input of models) input.addEventListener('change', () => { clearError(); rememberChoice(); updatePrevious(); }, { signal: lifetime.signal });
     window.addEventListener('pagehide', () => { if (attempt) app.store(attemptKey, attempt); }, { signal: lifetime.signal });
     window.addEventListener('pageshow', event => { if (event.persisted) app.store(attemptKey, null); }, { signal: lifetime.signal });
     form.addEventListener('submit', async event => {
@@ -254,7 +243,7 @@
           body = new FormData(); body.append('model', model.value); body.append('file', chosenFile);
         } else body = new URLSearchParams({ model: model.value, text });
         transition(documentMode ? 'uploading' : 'submitting', documentMode ? form.dataset.uploading : form.dataset.submitting, documentMode ? 0 : undefined);
-        const reply = await post(documentMode ? reservation.upload : reservation.text, body, documentMode);
+        const reply = await post(documentMode ? reservation.upload : reservation.text, body, { upload: documentMode });
         if (!current(run) || state.phase === 'cancelled') return;
         attempt = null;
         app.store(attemptKey, null);
@@ -262,13 +251,19 @@
         observe(documentMode ? chosenFile : null);
       } catch (failure) {
         if (current(run) && state.phase === 'cancelling' && !state.job) {
-          transition('cancel-unconfirmed');
-          showError(form.dataset.cancelFailed);
+          reservationFailed(failure);
           return;
         }
         if (!current(run) || state.phase === 'cancelled') return;
-        if (failure?.uncertain && state.job) observe(documentMode ? chosenFile : null);
-        else if (!cancellationPending()) transition('failed');
+        // A 409 can mean cancellation won before the upload reached the queue.
+        // Observe that job even if the cancellation response itself was lost.
+        if (state.job && (failure?.uncertain || (cancellationPending() && failure?.status === 409))) {
+          observe(documentMode ? chosenFile : null, { accepted: false });
+        } else {
+          observer.begin();
+          state.job = null;
+          transition('failed');
+        }
         // A pending or unconfirmed cancellation keeps its own message.
         if (!cancellationPending()) showError(failure?.error || form.dataset.failed, failure?.job || state.job?.next);
       }
@@ -283,7 +278,7 @@
       transition('observing', form.dataset.observing);
       observer.watch(state.job);
     }
-    return () => { disposed = true; generation++; lifetime.abort(); request?.abort(); observer.dispose(); };
+    return () => { disposed = true; generation++; lifetime.abort(); observer.dispose(); };
   });
   document.addEventListener('click', event => {
     const button = event.target.closest?.('.diacritize-result button[data-copy]');

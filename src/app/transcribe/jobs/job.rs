@@ -1,14 +1,12 @@
 //! One transcription job: its upload, its live status page and its downloads.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tempfile::TempPath;
-use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
-    context::{Cx, app_context},
-    cookie::{Cookies, cookie, cookies, time},
+    context::{Cx, context},
+    cookie::{Cookie, Cookies, SameSite, cookies, time},
     icon::icon,
     router::{
         StatusCode,
@@ -16,11 +14,11 @@ use topcoat::{
             Json,
             multipart::{Field, Multipart},
         },
-        error::{RouterErrorExt, not_found},
-        href, module_param, page, path_param, route,
+        error::RouterErrorExt,
+        href, module_param, page, route,
     },
-    runtime::{connected, shard},
-    view::{View, ViewExt, component, emit, live, view},
+    runtime::shard,
+    view::{View, component, view},
 };
 
 use super::{COOKIE, Reply, rejected};
@@ -29,59 +27,37 @@ use crate::app::transcribe;
 use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
-use crate::result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink, SEARCH_SCRIPT};
+use crate::result_controls::{self, CopyAll, DownloadLink};
 use crate::tools::transcription::{
-    AudioProblem, MAX_UPLOAD_BYTES, Transcript, Transcription, check_audio, download_name,
-    has_accepted_extension,
+    AudioProblem, Transcript, Transcription, check_audio, download_name, has_accepted_extension,
 };
 
-module_param!(pub id: JobId, error = not_found);
-
-/// How often an idle status page is sent again, so proxies keep its connection open.
-const HEARTBEAT: Duration = Duration::from_secs(30);
+module_param!(pub id: JobId else not_found);
 
 #[page]
 pub(super) async fn page(cx: &Cx) -> Result<impl View> {
-    let id = path_param::<Id>(cx)?.clone();
+    let id = id(cx)?.clone();
     let locale = Locale::of(cx);
     crate::workspace::private_response(cx);
-    let exists = app_context::<Transcription>(cx).queue.watch(&id).is_some();
+    let watch = context::<Transcription>(cx).queue.watch(&id);
+    let exists = watch.is_some();
+    let updates = crate::workspace::live_job(cx, id, watch, move |id, status| {
+        view! { job_status(locale: locale, id: id, status: status, embedded: false) }
+    });
     Ok(view! {
-        <script src=(SEARCH_SCRIPT) defer=(true)></script>
-        <script src=(COPY_SCRIPT) defer=(true)></script>
-        <script src=(transcribe::REVIEW_SCRIPT) defer=(true)></script>
-        transcribe::tool_hero(locale: locale, lead: false)
+        crate::workspace::review_scripts(
+            review: transcribe::REVIEW_SCRIPT,
+            upload: false
+        )
+        crate::app::tool_hero(
+            locale: locale,
+            name: locale.text().transcription.name,
+            lead: None
+        )
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
-                    (live! {
-                        let mut watch = app_context::<Transcription>(cx)
-                            .queue
-                            .watch(&id)
-                            .ok_or_not_found()?;
-                        loop {
-                            let status = watch.status();
-                            let finished = status.is_finished();
-                            let token = emit! {
-                                job_status(
-                                    locale: locale,
-                                    id: id.clone(),
-                                    status: status,
-                                    embedded: false
-                                )
-                            }?;
-                            if finished || !connected(cx) {
-                                drop(watch);
-                                break Ok(token);
-                            }
-                            tokio::select! {
-                            changed = watch.changed() => if !changed {
-                                break Ok(token);
-                            },
-                            () = tokio::time::sleep(HEARTBEAT) => {}
-                        }
-                        }
-                    })
+                    (updates)
                 } else {
                     (StatusCode::NOT_FOUND)
                     <p class="notice">(locale.text().workspace.missing)</p>
@@ -91,59 +67,22 @@ pub(super) async fn page(cx: &Cx) -> Result<impl View> {
                 }
             </div>
         </section>
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
     })
 }
 
 /// A job link is the existing read capability. The shard observes it without starting another job.
 #[shard("/transcribe/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
-    crate::workspace::private_response(cx);
     let locale = Locale::of(cx);
-    let id = if job.is_empty() {
-        None
-    } else {
-        Some(job.parse::<JobId>().map_err(|_| not_found())?)
-    };
-    Ok(view! {
-        cx =>
-        if let Some(id) = id {
-            (live! {
-                let Some(mut watch) = app_context::<Transcription>(cx).queue.watch(&id) else {
-                    return emit! {
-                        <div data-job-id=(id.to_string()) data-phase="missing">
-                            <p class="status">(locale.text().workspace.missing)</p>
-                        </div>
-                    };
-                };
-                loop {
-                    let status = watch.status();
-                    let finished = status.is_finished();
-                    let token = emit! {
-                        job_status(
-                            locale: locale,
-                            id: id.clone(),
-                            status: status,
-                            embedded: true
-                        )
-                    }?;
-                    if finished || !connected(cx) {
-                        drop(watch);
-                        break Ok(token);
-                    }
-                    tokio::select! {
-                        changed = watch.changed() => if !changed { break Ok(token); },
-                        () = tokio::time::sleep(HEARTBEAT) => {}
-                    }
-                }
-            })
-        }
-    }
-    .boxed())
+    let queue = &context::<Transcription>(cx).queue;
+    crate::workspace::observe(cx, &job, queue, move |id, status| {
+        view! { job_status(locale: locale, id: id, status: status, embedded: true) }
+    })
 }
 
 #[component]
 async fn job_status(
+    cx: &Cx,
     locale: Locale,
     id: JobId,
     status: Status<Transcript>,
@@ -161,19 +100,7 @@ async fn job_status(
         Status::Cancelled(CancelReason::Unwatched) => text.cancelled_unwatched.to_owned(),
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.to_owned(),
     };
-    let phase = match &status {
-        Status::Reserved => "reserved",
-        Status::Waiting { .. } => "queued",
-        Status::Running { .. } => "processing",
-        Status::Done(_) => "completed",
-        Status::Failed | Status::Cancelled(_) => "failed",
-    };
-    let (state, state_icon) = match &status {
-        Status::Reserved | Status::Waiting { .. } => ("waiting", Some(icons::WAITING)),
-        Status::Running { .. } => ("running", None),
-        Status::Done(_) => ("done", Some(icons::DONE)),
-        Status::Failed | Status::Cancelled(_) => ("failed", Some(icons::FAILED)),
-    };
+    let (phase, state, state_icon) = crate::workspace::job_state(&status);
     let percent = match status {
         Status::Running { percent, .. } => Some(percent),
         _ => None,
@@ -269,11 +196,11 @@ async fn result(
     let downloads = vec![
         DownloadLink {
             label: text.download_text,
-            href: href!(download_text, Id(id.clone())).resolve(cx),
+            href: href!(download_text, id: id.clone()).resolve(cx),
         },
         DownloadLink {
             label: text.download_srt,
-            href: href!(download_srt, Id(id.clone())).resolve(cx),
+            href: href!(download_srt, id: id.clone()).resolve(cx),
         },
     ];
     Ok(view! {
@@ -353,7 +280,11 @@ async fn result(
 /// The start of the toolbar: the timestamps switch, then the cue picker, each cue named by its
 /// short start time.
 #[component]
-async fn reading_controls(locale: Locale, transcript: Arc<Transcript>) -> Result<impl View> {
+async fn reading_controls(
+    cx: &Cx,
+    locale: Locale,
+    transcript: Arc<Transcript>,
+) -> Result<impl View> {
     let text = &locale.text().review;
     Ok(view! {
         <div class="transcript-actions" data-transcript-controls=(true) hidden=(true)>
@@ -471,21 +402,19 @@ mod review_tests {
 }
 
 /// Resolves an uncertain upload without releasing receiving or accepted work.
-#[route(POST "./recover")]
+#[route(POST "./recover", with(crate::app::upload::limit()))]
 pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
     crate::workspace::private_response(cx);
-    let retry = app_context::<Transcription>(cx)
-        .queue
-        .recover_upload(path_param::<Id>(cx)?);
+    let retry = context::<Transcription>(cx).queue.recover_upload(id(cx)?);
     Ok(Json(Reply::Recovery { retry }))
 }
 
 /// Receives the file for a reserved job and queues the job.
-#[route(POST "./audio")]
+#[route(POST "./audio", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
     let locale = Locale::of(cx);
-    let transcription = app_context::<Transcription>(cx);
-    let id = path_param::<Id>(cx)?;
+    let transcription = context::<Transcription>(cx);
+    let id = id(cx)?;
     let upload = match transcription.queue.begin_upload(id) {
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -512,18 +441,19 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     Ok(
         match language.submit(upload, audio, download_name(&file_name)) {
             Ok(()) => {
-                cookies(cx).add(cookie! {
-                    COOKIE = id.to_string();
-                    HttpOnly;
-                    SameSite = Lax;
-                    Path = "/";
-                    MaxAge = time::Duration::hours(4)
-                });
+                cookies(cx).add(
+                    Cookie::build((COOKIE, id.to_string()))
+                        .path("/")
+                        .same_site(SameSite::Lax)
+                        .http_only(true)
+                        .max_age(time::Duration::hours(4))
+                        .build(),
+                );
                 (
                     StatusCode::OK,
                     Json(Reply::Next {
                         job_id: id.to_string(),
-                        next: href!(page, Id(id.clone())).resolve(cx),
+                        next: href!(page, id: id.clone()).resolve(cx),
                     }),
                 )
             }
@@ -544,7 +474,7 @@ async fn receive(
             Some("language") => language = Some(field.text().await?),
             Some("file") => {
                 let file_name = field.file_name().unwrap_or_default().to_owned();
-                if !has_accepted_extension(&file_name) {
+                if audio.is_some() || !has_accepted_extension(&file_name) {
                     return Ok(Err(AudioProblem::WrongType));
                 }
                 let Some(path) = save(&mut field).await? else {
@@ -567,17 +497,8 @@ async fn save(field: &mut Field<'_>) -> Result<Option<TempPath>> {
         .prefix("upload-")
         .tempfile()?
         .into_parts();
-    let mut file = tokio::fs::File::from_std(file);
-    let mut size = 0;
-    while let Some(chunk) = field.chunk().await? {
-        size += chunk.len() as u64;
-        if size > MAX_UPLOAD_BYTES {
-            return Ok(None);
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(Some(path))
+    let saved = crate::app::upload::save(field, tokio::fs::File::from_std(file)).await?;
+    Ok(saved.then_some(path))
 }
 
 #[route(GET "./transcript.txt")]
@@ -603,8 +524,8 @@ async fn download_srt(cx: &Cx) -> Result<Download> {
 }
 
 fn finished(cx: &Cx) -> Result<Arc<Transcript>> {
-    let id = path_param::<Id>(cx)?;
-    Ok(app_context::<Transcription>(cx)
+    let id = id(cx)?;
+    Ok(context::<Transcription>(cx)
         .queue
         .result(id)
         .ok_or_not_found()?)

@@ -1,12 +1,12 @@
 #!/bin/sh
-# Install the official CPU runtime for tashkeel 0.1.0 and waraqa 0.1.0 (ONNX Runtime API 31).
+# Install the official CPU runtime for tashkeel 0.1.1 and waraqa 0.1.0 (ONNX Runtime API 31).
 set -eu
 architecture=${1:?Pass amd64 or arm64}
 destination=${2:?Pass an output directory}
-version=1.31.0
+version=1.32.0
 case "$architecture" in
-    amd64) asset=linux-x64; bytes=11408003; sha=cc5c72baf5ae5c8238a6841f0897227be2d02826b9cf98eaf02fdefaeeb03a57 ;;
-    arm64) asset=linux-aarch64; bytes=10331104; sha=c5b8b3cca31f3d643a3b313b8f42e2d0f16a4fcefd02cda343d97bd5306afaab ;;
+    amd64) asset=linux-x64; bytes=13425244; sha=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503 ;;
+    arm64) asset=linux-aarch64; bytes=11167120; sha=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939 ;;
     *) echo 'Unsupported ONNX Runtime architecture' >&2; exit 1 ;;
 esac
 staging=$(mktemp -d)

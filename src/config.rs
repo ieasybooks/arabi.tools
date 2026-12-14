@@ -1,6 +1,6 @@
 //! Settings read from the environment.
 
-use std::{env, path::PathBuf};
+use std::{env, ffi::OsString, path::PathBuf};
 
 use crate::tools::ocr::drive_config;
 use tahweel_drive::DriveConfig;
@@ -72,7 +72,7 @@ impl Config {
         Ok(Self {
             host,
             port,
-            wit_tokens: wit_tokens(env::vars())?,
+            wit_tokens: wit_tokens(env::vars_os())?,
             wit_api_url: env::var("WIT_API_URL").ok().filter(|url| !url.is_empty()),
             client_ip_header,
             drive: env::var("DRIVE_SERVICE_ACCOUNTS").ok().and_then(|json| {
@@ -98,19 +98,28 @@ fn opt_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn wit_tokens(vars: impl Iterator<Item = (String, String)>) -> anyhow::Result<Vec<WitTokens>> {
-    let mut languages: Vec<WitTokens> = vars
-        .filter_map(|(name, value)| {
-            let language = name.strip_prefix(WIT_TOKENS_PREFIX)?.to_ascii_lowercase();
-            let tokens = value
-                .split(',')
-                .map(str::trim)
-                .filter(|token| !token.is_empty())
-                .map(str::to_owned)
-                .collect();
-            Some(WitTokens { language, tokens })
-        })
-        .collect();
+fn wit_tokens(vars: impl Iterator<Item = (OsString, OsString)>) -> anyhow::Result<Vec<WitTokens>> {
+    let mut languages = Vec::new();
+    for (name, value) in vars {
+        let Some(language) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(WIT_TOKENS_PREFIX))
+        else {
+            continue;
+        };
+        let tokens = value
+            .to_str()
+            .with_context(|| format!("{WIT_TOKENS_PREFIX}{language} must be valid UTF-8"))?
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect();
+        languages.push(WitTokens {
+            language: language.to_ascii_lowercase(),
+            tokens,
+        });
+    }
     if let Some(empty) = languages.iter().find(|wit| wit.tokens.is_empty()) {
         bail!(
             "{WIT_TOKENS_PREFIX}{} has no tokens",
@@ -131,10 +140,10 @@ fn wit_tokens(vars: impl Iterator<Item = (String, String)>) -> anyhow::Result<Ve
 mod tests {
     use super::*;
 
-    fn vars(pairs: &[(&str, &str)]) -> impl Iterator<Item = (String, String)> {
+    fn vars(pairs: &[(&str, &str)]) -> impl Iterator<Item = (OsString, OsString)> {
         pairs
             .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .map(|(name, value)| ((*name).into(), (*value).into()))
             .collect::<Vec<_>>()
             .into_iter()
     }
@@ -158,6 +167,20 @@ mod tests {
                 ("en", vec!["e1".to_owned()]),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_paths_do_not_break_token_discovery() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = OsString::from_vec(vec![0xff]);
+        let values = [
+            ("TAHWEEL_PDFIUM".into(), path.clone()),
+            ("WIT_TOKENS_AR".into(), "test".into()),
+        ];
+        assert_eq!(wit_tokens(values.into_iter()).unwrap()[0].language, "ar");
+        assert!(wit_tokens([("WIT_TOKENS_AR".into(), path)].into_iter()).is_err());
     }
 
     #[test]

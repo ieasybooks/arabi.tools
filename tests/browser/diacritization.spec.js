@@ -19,6 +19,8 @@ files = {
 }
 if sys.argv[1] == 'large':
     files['word/document.xml'] = files['word/document.xml'].replace('  اللغة العربية ', 'x' * (1024 * 1024 + 1))
+elif sys.argv[1] == 'signed':
+    files['_xmlsignatures/sig1.xml'] = '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>'
 elif sys.argv[1] == 'unsupported':
     ruby = '<w:ruby><w:rt><w:r><w:t>شرح</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>نص</w:t></w:r></w:rubyBase></w:ruby>'
     files['word/document.xml'] = files['word/document.xml'].replace('<w:p>', '<w:p>' + ruby)
@@ -287,6 +289,7 @@ for (const locale of [
       ["invalid.docx", Buffer.from("broken"), locale.invalidDocx],
       ["large.docx", largeDocx, locale.docxLimits],
       ["unsupported.docx", unsupportedDocx, locale.unsupportedDocx],
+      ["signed.docx", wordFixture("signed"), locale.unsupportedDocx],
     ]) {
       await input.setInputFiles({ name, mimeType: "application/octet-stream", buffer: bytes });
       await page.getByRole("button", { name: locale.upload, exact: true }).click();

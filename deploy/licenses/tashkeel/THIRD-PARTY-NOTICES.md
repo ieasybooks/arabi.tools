@@ -13,4 +13,4 @@ The deployment also includes the Shakkelha normalized-big averaged-20 sigmoid ON
 
 CATT's encoder and classifier are the unmodified files from the upstream [v2 eo_model_onnx.zip release](https://github.com/abjadai/catt/releases/tag/v2). The upstream project declares Apache-2.0; the archive contains no separate weight-specific notice. Its full license and Abjad AI copyright are retained in `licenses/CATT-Apache-2.0`.
 
-These notices and licenses were copied from [tashkeel v0.1.0](https://github.com/ieasybooks/tashkeel-rs/tree/v0.1.0/crates/tashkeel), with this packaging section added by arabi.tools. The library's MIT license is retained in `LICENSE`. ONNX Runtime 1.31.0's license and third-party notices are installed separately under `/usr/share/doc/onnxruntime` in the container.
+These notices and licenses were copied from [tashkeel v0.1.0](https://github.com/ieasybooks/tashkeel-rs/tree/v0.1.0/crates/tashkeel), with this packaging section added by arabi.tools. The library's MIT license is retained in `LICENSE`. ONNX Runtime 1.32.0's license and third-party notices are installed separately under `/usr/share/doc/onnxruntime` in the container.

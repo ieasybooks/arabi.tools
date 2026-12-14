@@ -89,3 +89,22 @@ impl RuntimeSocket {
         .await?
     }
 }
+
+/// Observe while the request still owns its upload, then simulate a failed transfer.
+pub async fn assert_dropped_upload_missing<R: Send + Sync + 'static>(
+    app: &crate::support::TestApp,
+    queue: &arlang_tools::queue::Queue<R>,
+    path: &str,
+) -> anyhow::Result<()> {
+    let id = queue.reserve(None, None).unwrap();
+    let upload = queue.begin_upload(&id).unwrap();
+    let mut socket = RuntimeSocket::open(&app.url("/")).await?;
+    socket.observe(path, &id.to_string()).await?;
+    socket.until("reserved").await?;
+    assert!(!queue.recover_upload(&id));
+    drop(upload);
+    assert!(!queue.contains(&id));
+    let missing = socket.until("missing").await?;
+    assert!(missing.contains(&id.to_string()), "{missing}");
+    Ok(())
+}

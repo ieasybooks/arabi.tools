@@ -30,6 +30,14 @@ pub fn limits() -> Limits {
     }
 }
 
+fn accepted_extension<'a>(name: &str, allowed: &[&'a str]) -> Option<&'a str> {
+    let suffix = Path::new(name).extension()?.to_str()?;
+    allowed
+        .iter()
+        .copied()
+        .find(|ext| ext.eq_ignore_ascii_case(suffix))
+}
+
 /// The name for downloads of `file_name`: its stem, cleaned of
 /// characters that do not belong in a file name.
 fn download_name(file_name: &str, fallback: &str) -> String {

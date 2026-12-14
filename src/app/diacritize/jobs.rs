@@ -1,12 +1,13 @@
 //! Reserves a slot before accepting text or uploading a document.
 
 pub(super) mod job;
+use self::job::id;
 
 use serde::{Deserialize, Serialize};
 use topcoat::{
     Result,
-    context::{Cx, app_context},
-    cookie::{Cookies, cookie, signed_cookies, time},
+    context::{Cx, context},
+    cookie::{Cookie, Cookies, SameSite, signed_cookies, time},
     router::{
         StatusCode,
         content::{Form, Json},
@@ -50,12 +51,12 @@ struct Reservation {
     attempt: Option<String>,
 }
 
-#[route(POST)]
+#[route(POST, with(crate::app::upload::TEXT_LIMIT))]
 pub(super) async fn reserve(
     cx: &Cx,
     reservation: Option<Form<Reservation>>,
 ) -> Result<(StatusCode, Json<Reply>)> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     if !tool.is_available() {
         return Ok(unavailable(cx));
     }
@@ -69,10 +70,10 @@ pub(super) async fn reserve(
                 StatusCode::OK,
                 Json(Reply::Upload {
                     job_id: id.to_string(),
-                    next: href!(job::page, job::Id(id.clone())).resolve(cx),
-                    upload: href!(job::upload, job::Id(id.clone())).resolve(cx),
-                    text: href!(job::submit_text, job::Id(id.clone())).resolve(cx),
-                    cancel: href!(job::cancel, job::Id(id)).resolve(cx),
+                    next: href!(job::page, id: id.clone()).resolve(cx),
+                    upload: href!(job::upload, id: id.clone()).resolve(cx),
+                    text: href!(job::submit_text, id: id.clone()).resolve(cx),
+                    cancel: href!(job::cancel, id: id).resolve(cx),
                 }),
             )
         }
@@ -80,23 +81,25 @@ pub(super) async fn reserve(
     })
 }
 
-/// Remembers only a job accepted in this browser, never one found by client address.
+/// Issue the cancellation cookie only at reservation. A delayed submission
+/// response must not replace the cookie for a newer job.
 fn remember(cx: &Cx, id: &JobId) {
-    signed_cookies(cx).add(cookie! {
-        COOKIE = id.to_string();
-        HttpOnly;
-        SameSite = Lax;
-        Path = "/";
-        MaxAge = time::Duration::hours(4)
-    });
+    signed_cookies(cx).add(
+        Cookie::build((COOKIE, id.to_string()))
+            .path("/")
+            .same_site(SameSite::Lax)
+            .http_only(true)
+            .max_age(time::Duration::hours(4))
+            .build(),
+    );
 }
 
 pub(super) fn unfinished_job(cx: &Cx) -> Option<String> {
     let id: JobId = signed_cookies(cx).get(COOKIE)?.value().parse().ok()?;
-    app_context::<Diacritization>(cx)
+    context::<Diacritization>(cx)
         .queue
         .is_unfinished(&id)
-        .then(|| href!(job::page, job::Id(id)).resolve(cx))
+        .then(|| href!(job::page, id: id).resolve(cx))
 }
 
 fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Reply>) {
@@ -110,13 +113,8 @@ fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Re
 }
 
 fn rejected(cx: &Cx, rejection: Rejection) -> (StatusCode, Json<Reply>) {
-    let status = match rejection {
-        Rejection::Closed | Rejection::Full => StatusCode::SERVICE_UNAVAILABLE,
-        Rejection::ActiveJob => StatusCode::TOO_MANY_REQUESTS,
-        Rejection::NoReservation => StatusCode::CONFLICT,
-    };
     (
-        status,
+        crate::workspace::rejection_status(rejection),
         Json(Reply::Error {
             error: Locale::of(cx).diacritization_rejection(rejection).into(),
             job: if rejection == Rejection::ActiveJob {

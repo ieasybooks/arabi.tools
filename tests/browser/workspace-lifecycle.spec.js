@@ -18,6 +18,12 @@ const pending = () => {
   return { promise, release };
 };
 
+async function uploadFixture(tool) {
+  return tool === 'transcribe'
+    ? { name: 'speech.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) }
+    : { name: 'page.png', mimeType: 'image/png', buffer: image };
+}
+
 async function locale(page, tool, language) {
   await page.goto(`/${tool}`);
   if (language === 'en') await page.getByRole('button', { name: 'English', exact: true }).click();
@@ -31,8 +37,7 @@ for (const tool of ['transcribe', 'ocr']) {
   for (const language of ['ar', 'en']) {
     test(`${tool} keeps its input and source ownership across retry in ${language}, desktop and 320px`, async ({ page }) => {
       await locale(page, tool, language);
-      const file = tool === 'transcribe' ? { name: 'speech.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) }
-        : { name: 'page.png', mimeType: 'image/png', buffer: image };
+      const file = await uploadFixture(tool);
       const input = page.locator('#upload-form [name=file]');
       const submit = page.locator('#upload-form [type=submit]');
       await input.setInputFiles(file);
@@ -105,8 +110,7 @@ for (const tool of ['transcribe', 'ocr']) {
     const submit = form.locator('[type=submit]');
     const inputNote = page.locator('[data-workspace] > .privacy-note');
     const resultNote = page.locator('.workspace-result .privacy-note');
-    const file = tool === 'transcribe' ? { name: 'speech.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) }
-      : { name: 'page.png', mimeType: 'image/png', buffer: image };
+    const file = await uploadFixture(tool);
     // Before a file is chosen the drop zone is the whole input; a file makes it one bar with the
     // filled run button at its end.
     await expect(submit).toBeHidden();
@@ -358,6 +362,7 @@ test('missing jobs keep the mounted source and expose the tool for a new attempt
   await expect(page.locator('.submission-status')).toContainText('غير متاحة أو انتهت صلاحيتها');
   await expect(page.locator('#source-text')).toHaveValue('نص لا ينبغي أن يختفي');
   await expect(page.getByRole('button', { name: 'شكِّل النص', exact: true })).toBeEnabled();
+  await expect(page.locator('.language-switch [name=back]')).toHaveValue('/diacritize', { timeout: 1500 });
   const response = await page.goto(`/diacritize/jobs/${id}`);
   expect(response.status()).toBe(404);
   await expect(page.locator('.notice')).toContainText('غير متاحة أو انتهت صلاحيتها');
@@ -488,6 +493,7 @@ test('a missing job resolves uncertain cancellation while keeping the source and
   await page.getByRole('button', { name: 'شكِّل النص', exact: true }).click();
   await expect(page.locator('.workspace-result .result')).toBeVisible();
   const previous = await page.locator('#diacritized-text').inputValue();
+  const previousJob = await page.locator('.workspace-recovery').getAttribute('href');
   const id = '00000000000000000000000000000002';
   const job = `/diacritize/jobs/${id}`;
   await page.route('**/diacritize/jobs', route => route.fulfill({ json: { job_id: id, next: job, text: `${job}/text`, cancel: `${job}/cancel` } }));
@@ -506,6 +512,183 @@ test('a missing job resolves uncertain cancellation while keeping the source and
   await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'missing');
   await expect(page.locator('#source-text')).toHaveValue('اللغة العربية جميلة');
   await expect(page.locator('#diacritized-text')).toHaveValue(previous);
+  await expect(page.locator('.language-switch [name=back]')).toHaveValue(previousJob, { timeout: 1500 });
   await expect(page.getByRole('button', { name: 'شكِّل النص', exact: true })).toBeEnabled();
+  await expect(page.getByRole('alert')).toBeHidden();
+});
+
+for (const language of ['ar', 'en']) {
+  test(`diacritization labels a retained result when its draft changes in ${language}`, async ({ page }) => {
+    await locale(page, 'diacritize', language);
+    const source = page.locator('#source-text');
+    const original = 'اللغة العربية جميلة';
+    const previous = page.locator('.previous-result');
+    const output = page.locator('#diacritized-text');
+    await source.fill(original);
+    await page.locator('button[type=submit][data-mode=text]').click();
+    await expect(output).toBeVisible();
+    const text = await output.inputValue();
+    await expect(previous).toBeHidden();
+
+    await source.fill('هذا نص آخر');
+    await expect(previous).toBeVisible({ timeout: 2000 });
+    await expect(output).toHaveValue(text);
+    await expect(page.locator('.workspace-result .result')).toHaveAttribute('data-source', original);
+    await source.fill(original);
+    await expect(previous).toBeHidden();
+    await page.locator('[name=model][value=catt]').check();
+    await expect(previous).toBeVisible();
+    await page.locator('[name=model][value=shakkelha]').check();
+    await expect(previous).toBeHidden();
+    await page.locator('[name=input_mode][value=document]').check();
+    await expect(previous).toBeVisible();
+    await page.locator('[name=input_mode][value=text]').check();
+    await expect(previous).toBeHidden();
+  });
+}
+
+for (const language of ['ar', 'en']) {
+  test(`cancelling a refused reservation unlocks the draft in ${language}`, async ({ page }) => {
+    await locale(page, 'diacritize', language);
+    const source = page.locator('#source-text');
+    await source.fill('اللغة العربية جميلة');
+    const reservation = pending();
+    await page.route('**/diacritize/jobs', async route => {
+      await reservation.promise;
+      await route.fulfill({ status: 429, json: { error: 'Busy' } });
+    });
+    const submit = page.locator('button[type=submit][data-mode=text]');
+    await submit.click();
+    await page.locator('.cancel-upload').click();
+    reservation.release();
+    await expect(source).toBeEditable({ timeout: 2000 });
+    await expect(source).toHaveValue('اللغة العربية جميلة');
+    await expect(submit).toBeEnabled();
+    await expect(page.getByRole('alert')).toHaveText('Busy');
+  });
+}
+
+for (const [tool, endpoint, cookie] of [
+  ['transcribe', 'audio', 'transcription_job'],
+  ['ocr', 'document', 'ocr_job'],
+]) {
+  for (const language of ['ar', 'en']) {
+    test(`a late acceptance cannot hide another tab’s active ${tool} job in ${language}`, async ({ page, context, request }) => {
+      await locale(page, tool, language);
+      const file = await uploadFixture(tool);
+      const delayed = pending();
+      let first;
+      await page.route(`**/${tool}/jobs/*/${endpoint}`, async route => {
+        // Hold the headers outside the shared browser context until the second job starts.
+        const response = await request.post(route.request().url(), { multipart: { file } });
+        first = await response.json();
+        await delayed.promise;
+        await route.fulfill({ response });
+      });
+      const send = async tab => {
+        await tab.locator('#upload-form [name=file]').setInputFiles(file);
+        await tab.locator('#upload-form [type=submit]').click();
+      };
+      try {
+        await send(page);
+        await expect.poll(() => first?.next).toBeTruthy();
+        await expect.poll(async () => (await page.request.get(first.next)).text(), { timeout: 30_000 }).toContain('data-phase="completed"');
+
+        const second = await context.newPage();
+        await second.goto(`/${tool}`);
+        // Hold the observer so that completion cannot race this tab's reload.
+        await second.route(`**/${tool}/observe`, route => route.abort());
+        await send(second);
+        await expect(second.locator('[data-workspace]')).toHaveAttribute('data-phase', 'observing');
+        const job = await second.locator('.workspace-recovery').getAttribute('href');
+        expect(job).not.toBe(first.next);
+        delayed.release();
+        await expect.poll(async () => (await context.cookies()).find(c => c.name === cookie)?.value).toBe(first.job_id);
+        await second.reload();
+        await expect(second).toHaveURL(new RegExp(`${job}$`), { timeout: 3000 });
+        await expect(second.locator('[data-phase=completed]')).toBeVisible();
+      } finally {
+        delayed.release();
+      }
+    });
+  }
+}
+
+for (const tool of ['transcribe', 'ocr', 'diacritize']) {
+  for (const language of ['ar', 'en']) {
+    test(`${tool} drops recovery links to rejected uploads in ${language}`, async ({ page }) => {
+      await locale(page, tool, language);
+      const text = tool === 'diacritize';
+      const input = page.locator('form [name=file]');
+      if (text) {
+        await page.locator('#source-text').fill('العربية');
+        await page.locator('[type=submit][data-mode=text]').click();
+        await expect(page.locator('#diacritized-text')).toBeVisible();
+        await page.locator('[name=input_mode][value=document]').check();
+      }
+      const back = page.locator('.language-switch [name=back]');
+      const previous = await back.inputValue();
+      const name = text ? 'bad.txt' : tool === 'ocr' ? 'bad.png' : 'bad.mp3';
+      await input.setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from([255]) });
+      await page.locator('[data-workspace] [type=submit]:visible').first().click();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(back).toHaveValue(previous, { timeout: 1500 });
+      await expect(page.locator('.return-to-job')).toBeHidden();
+    });
+  }
+}
+
+for (const language of ['ar', 'en']) {
+  test(`a definitive upload refusal ends unconfirmed cancellation in ${language}`, async ({ page, request }) => {
+    await locale(page, 'diacritize', language);
+    await page.locator('[name=input_mode][value=document]').check();
+    const input = page.locator('#diacritize-form [name=file]');
+    const file = { name: 'bad.txt', mimeType: 'text/plain', buffer: Buffer.from([255]) };
+    const refused = pending();
+    const delayed = pending();
+    let problem;
+    await page.route('**/diacritize/jobs/*/document', async route => {
+      const response = await request.post(route.request().url(), {
+        multipart: { model: 'shakkelha', file },
+      });
+      problem = (await response.json()).error;
+      refused.release();
+      await delayed.promise;
+      await route.fulfill({ response });
+    });
+    await page.route('**/diacritize/jobs/*/cancel', route => route.abort());
+    try {
+      await input.setInputFiles(file);
+      await page.locator('button[type=submit][data-mode=document]').click();
+      await refused.promise;
+      await page.locator('.cancel-upload').click();
+      await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'cancel-unconfirmed');
+      delayed.release();
+      await expect(input).toBeEnabled({ timeout: 2500 });
+      await expect(page.getByRole('alert')).toHaveText(problem);
+      await expect(page.locator('.language-switch [name=back]')).toHaveValue('/diacritize');
+    } finally { delayed.release(); }
+  });
+}
+
+test('a cancellation that wins the upload race is still reported when its reply is lost', async ({ page }) => {
+  await page.goto('/diacritize');
+  await page.locator('#source-text').fill('اللغة العربية جميلة');
+  const cancelled = pending();
+  await page.route('**/diacritize/jobs/*/text', async route => {
+    await cancelled.promise;
+    await route.continue();
+  });
+  await page.route('**/diacritize/jobs/*/cancel', async route => {
+    const response = await route.fetch();
+    expect((await response.json()).cancelled).toBe(true);
+    await route.abort();
+    cancelled.release();
+  });
+  await page.locator('button[type=submit][data-mode=text]').click();
+  await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'submitting');
+  await page.locator('.cancel-upload').click();
+  await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'cancelled', { timeout: 3000 });
+  await expect(page.locator('#source-text')).toBeEditable();
   await expect(page.getByRole('alert')).toBeHidden();
 });

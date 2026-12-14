@@ -1123,3 +1123,11 @@ async fn assert_waraqa_image_bounds_and_exif(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn workspace_observer_reports_a_dropped_upload() -> anyhow::Result<()> {
+    let app = support::TestApp::start().await?;
+    let result = runtime::assert_dropped_upload_missing(&app, &app.ocr.queue, "/ocr/observe").await;
+    app.stop().await?;
+    result
+}

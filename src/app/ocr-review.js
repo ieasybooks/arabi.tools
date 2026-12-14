@@ -3,8 +3,6 @@
   const app = (window.arabiTools ??= {});
   if (app.ocrReview) return;
   const adapters = (app.ocrReview = new WeakMap());
-  const enhanced = new WeakSet();
-  const active = new Map();
   const MAX_SIDE = 4096;
   const MAX_PIXELS = 8 * 1024 * 1024;
 
@@ -13,7 +11,7 @@
     const resources = JSON.parse(root.dataset.pdfResources);
     const find = (name) => root.querySelector(`[data-ocr-${name}]`);
     const texts = Array.from(root.querySelectorAll('[data-ocr-page-text]'), (node) => node.textContent);
-    if (!texts.length) return;
+    if (!texts.length || root.dataset.enhanced) return;
     const pages = find('pages');
     const viewport = find('source-viewport');
     const textViewport = find('text-viewport');
@@ -321,6 +319,14 @@
         if (!stale()) previewFailure(labels.source_failed);
       }
     }
+    on(fileField, 'change', () => {
+      // Confirmation belongs to this selection, including while its preview is loading.
+      confirm.checked = false;
+      void attach(null, true);
+    });
+    on(confirm, 'change', () => {
+      if (!confirm.checked && source?.local) void attach(null, true);
+    });
     on(picker, 'submit', (event) => {
       event.preventDefault();
       if (!fileField.files[0] || !confirm.checked) {
@@ -350,7 +356,7 @@
       resizeFrame = requestAnimationFrame(render);
     });
     resize.observe(viewport);
-    active.set(root, () => {
+    return () => {
       disposed = true;
       events.abort();
       resize.disconnect();
@@ -360,19 +366,8 @@
       fallback.replaceChildren();
       fileField.value = '';
       adapters.delete(root);
-    });
+    };
   }
 
-  function scan() {
-    for (const [root, dispose] of active) {
-      if (!root.isConnected) { dispose(); active.delete(root); }
-    }
-    document.querySelectorAll('[data-result="ocr"]').forEach((root) => {
-      if (enhanced.has(root)) return;
-      enhanced.add(root);
-      enhance(root);
-    });
-  }
-  new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
-  scan();
+  app.mount('[data-result="ocr"]', enhance);
 })();

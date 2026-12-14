@@ -2,16 +2,12 @@
 
 mod jobs;
 
-use serde_json::json;
 use topcoat::{
     Result,
     asset::{Asset, asset},
-    context::{Cx, app_context},
+    context::{Cx, context},
     icon::icon,
-    router::{
-        href, page,
-        request::{client_ip, uri},
-    },
+    router::{href, page, request::client_ip},
     runtime::signal,
     view::{View, component, view},
 };
@@ -20,13 +16,10 @@ use crate::i18n::Locale;
 use crate::icons;
 use crate::meta::PageMeta;
 use crate::queue::Rejection;
-use crate::result_controls::{COPY_SCRIPT, SEARCH_SCRIPT};
 use crate::tools::ocr::{EXTENSIONS, Engine, MAX_UPLOAD_BYTES, Ocr};
 use crate::workspace::FileKind;
 
 pub(super) const REVIEW_SCRIPT: Asset = asset!("./ocr-review.js");
-
-pub(super) const UPLOAD_SCRIPT: Asset = asset!("./upload.js");
 
 /// The kinds of file this tool accepts, for the chosen file's icon.
 const KINDS: &[FileKind] = &[FileKind::Document, FileKind::Image];
@@ -35,9 +28,9 @@ const KINDS: &[FileKind] = &[FileKind::Document, FileKind::Image];
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = &locale.text().ocr;
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     Ok(view! {
-        tool_hero(locale: locale, lead: true)
+        super::tool_hero(locale: locale, name: text.name, lead: Some(text.description))
         <section class="workspace">
             <div class="container workspace-layout">
                 <div class="workspace-entry">
@@ -70,11 +63,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                 </div>
             </div>
         </section>
-        <script src=(crate::workspace::SCRIPT) defer=(true)></script>
-        <script src=(UPLOAD_SCRIPT) defer=(true)></script>
-        <script src=(COPY_SCRIPT) defer=(true)></script>
-        <script src=(SEARCH_SCRIPT) defer=(true)></script>
-        <script src=(REVIEW_SCRIPT) defer=(true)></script>
+        crate::workspace::review_scripts(review: REVIEW_SCRIPT, upload: true)
     })
 }
 
@@ -83,7 +72,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
     let workspace = &locale.text().workspace;
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     let all_available = Engine::ALL
         .into_iter()
         .all(|engine| ocr.engine_available(engine));
@@ -171,7 +160,7 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
 #[component]
 async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
-    let ocr = app_context::<Ocr>(cx);
+    let ocr = context::<Ocr>(cx);
     Ok(view! {
         <fieldset class="model-choice">
             <legend class="visually-hidden">(text.model)</legend>
@@ -202,55 +191,13 @@ async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl 
 /// What the tool's pages tell search engines and link previews: the upload page is indexed and
 /// described as a free web app; job pages are private. `None` for other paths.
 pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
-    let text = locale.text();
-    let page_path = href!(page).resolve(cx);
-    let path = uri(cx).path();
-    let title = locale.page_title(text.ocr.name);
-    let description = text.ocr.description.to_owned();
-    if path == page_path {
-        let structured_data = json!({
-            "@context": "https://schema.org",
-            "@type": "WebApplication",
-            "name": text.ocr.name,
-            "url": format!("{origin}{page_path}"),
-            "description": description,
-            "inLanguage": locale.code(),
-            "applicationCategory": "MultimediaApplication",
-            "operatingSystem": "Any",
-            "browserRequirements": "Requires JavaScript",
-            "isAccessibleForFree": true,
-            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-            "isPartOf": {"@type": "WebSite", "name": text.site_name, "url": format!("{origin}/")},
-        });
-        Some(PageMeta {
-            title,
-            description,
-            index: true,
-            structured_data: Some(structured_data),
-        })
-    } else if path.starts_with(&format!("{page_path}/")) {
-        Some(PageMeta::private(title, description))
-    } else {
-        None
-    }
-}
-
-/// The tool's title, with a link back to the list of tools and, on the upload page, its
-/// description.
-#[component]
-pub(crate) async fn tool_hero(locale: Locale, lead: bool) -> Result<impl View> {
-    let text = locale.text();
-    Ok(view! {
-        <section class="tool-hero">
-            <div class="container">
-                <p class="crumbs">
-                    <a href=(href!(super::home))>(text.ocr.all_tools)</a>
-                </p>
-                <h1>(text.ocr.name)</h1>
-                if lead {
-                    <p class="lead">(text.ocr.description)</p>
-                }
-            </div>
-        </section>
-    })
+    PageMeta::tool(
+        cx,
+        locale,
+        origin,
+        &href!(page).resolve(cx),
+        locale.text().ocr.name,
+        locale.text().ocr.description.to_owned(),
+        "MultimediaApplication",
+    )
 }

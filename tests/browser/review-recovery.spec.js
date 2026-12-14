@@ -29,7 +29,7 @@ test.afterEach(async ({ request }) => {
 
 for (const tool of ['transcribe', 'ocr']) {
   for (const failure of ['request', 'response', 'timeout']) {
-    test(`${tool} retries recovery after a ${failure} failure`, async ({ page, baseURL }) => {
+    test(`${tool} recovers after a ${failure} failure`, async ({ page, baseURL }) => {
       await open(page, baseURL, tool, 'en');
       const file = await source(tool);
       let recoveries = 0;
@@ -76,8 +76,11 @@ for (const tool of ['transcribe', 'ocr']) {
       try {
         await input.setInputFiles(file);
         await submit.click();
-        await expect.poll(() => recoveries, { timeout: 25_000 }).toBeGreaterThanOrEqual(2);
-        await expect(input).toBeEnabled();
+        // Losing the response after revocation can be resolved by the live observer.
+        await expect(input).toBeEnabled({ timeout: 25_000 });
+        expect(recoveries).toBeGreaterThanOrEqual(failure === 'response' ? 1 : 2);
+        await expect(page.getByRole('alert')).toBeVisible();
+        await expect(page.locator('.return-to-job')).toBeHidden();
         await expect(submit).toHaveAttribute('aria-disabled', 'false');
         await page.unroute(uploadPath);
         await submit.click();

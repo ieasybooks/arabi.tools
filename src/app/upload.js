@@ -46,7 +46,6 @@
     }
     let state = { phase: 'idle', job: null };
     let generation = 0;
-    let request;
     let disposed = false;
     let uncertainUpload = false;
     let recovering = false;
@@ -114,12 +113,17 @@
       }, { signal: lifetime.signal });
     }
     const observer = app.observeWorkspace(root, (phase, message, result, update) => {
+      // The observer can confirm revocation before the recovery response arrives.
+      if (phase === 'missing' && uncertainUpload) {
+        releasedUpload();
+        return;
+      }
       if (phase === 'completed' && result) {
         resultIsCurrent = true; // The input stays locked while a job runs, so it is the file sent.
         foldInView();
       }
       syncPrivacyVisibility();
-      if (['completed', 'failed', 'missing'].includes(phase)) {
+      if (app.isTerminal(phase)) {
         uncertainUpload = false;
         clearTimeout(recoveryTimer);
         attempt = null;
@@ -132,33 +136,21 @@
       if (phase === 'failed') showError(message);
       if (phase === 'reserved' && uncertainUpload) void recoverUpload();
     });
-    const post = (url, body, upload, run, timeout = 0) => new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      request = xhr;
-      xhr.open('POST', url);
-      xhr.responseType = 'json';
-      xhr.timeout = timeout;
-      if (upload) {
-        xhr.upload.onprogress = event => {
-          if (current(run) && state.phase === 'uploading' && event.lengthComputable) {
-            transition('uploading', form.dataset.uploading, Math.round(event.loaded / event.total * 100));
-          }
-        };
-        xhr.upload.onload = () => {
-          if (current(run) && state.phase === 'uploading') transition('validating', form.dataset.validating);
-        };
+    const { post } = app.submissions(form, lifetime.signal, () => state.phase === 'uploading', transition);
+    function releasedUpload() {
+      uncertainUpload = false;
+      clearTimeout(recoveryTimer);
+      // Recovery can finish while the visitor is on a link that folds away.
+      // Keep unrelated focus in place; the selected file's button stays mounted.
+      const focused = document.activeElement;
+      if (progress.contains(focused) || focused === back || focused === root.querySelector('.retry-observation')) {
+        button.focus({ preventScroll: true });
       }
-      const finish = () => { if (request === xhr) request = null; };
-      xhr.onload = () => {
-        finish();
-        if (xhr.response?.error) reject(xhr.response);
-        else if (xhr.status === 413) reject({ error: form.dataset.tooLarge });
-        else if (xhr.status >= 200 && xhr.status < 300 && xhr.response) resolve(xhr.response);
-        else reject({ error: form.dataset.failed, uncertain: true });
-      };
-      xhr.onerror = xhr.onabort = xhr.ontimeout = () => { finish(); reject({ error: form.dataset.failed, uncertain: true }); };
-      xhr.send(body);
-    });
+      observer.begin();
+      state.job = null;
+      transition('failed');
+      showError(form.dataset.failed);
+    }
     async function recoverUpload() {
       if (recovering || !uncertainUpload || !state.job?.recover) return;
       clearTimeout(recoveryTimer);
@@ -166,26 +158,13 @@
       const job = state.job;
       recovering = true;
       try {
-        const reply = await post(job.recover, new URLSearchParams(), false, run, 15_000);
+        const reply = await post(job.recover, new URLSearchParams(), { timeout: 15_000 });
         if (!current(run) || state.job !== job || !uncertainUpload || reply.retry !== true) return;
         // The server revoked the unused reservation under the same lock as
         // begin_upload. A late upload can no longer be accepted after we unlock.
-        uncertainUpload = false;
-        // Recovery can finish while the visitor is on a link that folds away.
-        // Keep unrelated focus in place; the selected file's button stays mounted.
-        const focused = document.activeElement;
-        if (progress.contains(focused) || focused === back || focused === root.querySelector('.retry-observation')) {
-          button.focus({ preventScroll: true });
-        }
-        observer.begin();
-        state.job = null;
-        const language = document.querySelector('.language-switch input[name=back]');
-        if (language) language.value = location.pathname;
-        transition('failed');
-        showError(form.dataset.failed);
+        releasedUpload();
       } catch {
-        // The release response can be lost too. A removed reservation stops its
-        // observer's heartbeats, so repeat the idempotent check independently.
+        // Keep retrying until either the observer or the HTTP response confirms release.
         if (current(run) && uncertainUpload && state.job === job) {
           recoveryTimer = setTimeout(() => { void recoverUpload(); }, 2_000);
         }
@@ -218,7 +197,7 @@
         attempt ??= app.randomId();
         const reserveBody = new URLSearchParams({ attempt });
         if (model) reserveBody.set('model', model.value);
-        const reservation = await post(form.dataset.reserve, reserveBody, false, run);
+        const reservation = await post(form.dataset.reserve, reserveBody);
         if (!current(run)) return;
         state.job = reservation;
         observer.reserve(reservation);
@@ -226,7 +205,7 @@
         if (model) body.append('model', model.value);
         body.append('file', file);
         transition('uploading', form.dataset.uploading, 0);
-        const reply = await post(reservation.upload, body, true, run);
+        const reply = await post(reservation.upload, body, { upload: true });
         if (!current(run)) return;
         attempt = null;
         app.store(attemptKey, null);
@@ -241,9 +220,11 @@
           // its existing identity and keep duplicate submission locked.
           transition('observing', form.dataset.observing);
           uncertainUpload = true;
-          observer.watch(state.job, file);
+          observer.watch(state.job, file, { accepted: false });
           void recoverUpload();
         } else {
+          observer.begin();
+          state.job = null;
           transition('failed');
         }
         showError(failure?.error || form.dataset.failed, failure?.job || state.job?.next);
@@ -257,7 +238,6 @@
       generation++;
       lifetime.abort();
       clearTimeout(recoveryTimer);
-      request?.abort();
       observer.dispose();
     };
   });

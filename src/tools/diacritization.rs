@@ -133,16 +133,26 @@ impl std::error::Error for Problem {}
 /// The pinned library groups malformed content, unsupported Word structures and
 /// resource limits in `Document`. Translate only known categories, never raw text.
 fn docx_problem(error: &tashkeel::Error) -> Option<Problem> {
-    match error {
-        tashkeel::Error::Document(message) => Some(if message.contains("limit") {
-            Problem::DocxLimits
-        } else if message.contains("unsupported") && !message.starts_with("invalid ") {
-            Problem::UnsupportedDocx
-        } else {
-            Problem::InvalidDocx
-        }),
-        _ => None,
+    let tashkeel::Error::Document(message) = error else {
+        return None;
+    };
+    // Details can include names supplied by the document, such as an XML prefix.
+    let category = message.split(": ").next().unwrap_or_default();
+    let output_limit = matches!(
+        category,
+        "cannot write DOCX" | "invalid or unsupported ZIP package"
+    ) && message.ends_with("DOCX exceeds the output size limit");
+    if output_limit || (category.contains(" exceed") && category.ends_with(" limit")) {
+        return Some(Problem::DocxLimits);
     }
+    if (category.contains("unsupported") && !category.starts_with("invalid "))
+        || category.starts_with("digitally signed DOCX ")
+        || category.starts_with("altChunk imported content ")
+        || category == "AlternateContent has no supported Choice or Fallback"
+    {
+        return Some(Problem::UnsupportedDocx);
+    }
+    Some(Problem::InvalidDocx)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,11 +249,7 @@ impl Diacritization {
         input: Input,
     ) -> Result<(), Rejection> {
         let pool = self.engines.get().cloned().ok_or(Rejection::Closed)?;
-        let engine = match model {
-            Model::Shakkelha => "shakkelha",
-            Model::Catt => "catt",
-        };
-        reservation.with_engine(engine).submit_cancellable(
+        reservation.with_engine(model.as_str()).submit_cancellable(
             move |progress, cancellation| async move {
                 let token = cancellation.clone();
                 pool.run_cancellable(
@@ -272,10 +278,7 @@ pub fn validate_text(text: &str) -> Result<(), Problem> {
 }
 
 pub fn extension(name: &str) -> Option<String> {
-    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    EXTENSIONS
-        .contains(&extension.as_str())
-        .then_some(extension)
+    super::accepted_extension(name, &EXTENSIONS).map(str::to_owned)
 }
 
 pub fn download_name(name: &str) -> String {

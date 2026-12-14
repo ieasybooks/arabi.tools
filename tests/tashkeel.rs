@@ -271,6 +271,47 @@ async fn submit_file(
 
 #[tokio::test]
 #[ignore = "requires the verified model cache and native ONNX Runtime"]
+async fn late_acceptance_preserves_cancellation_of_the_next_reservation() -> anyhow::Result<()> {
+    use reqwest::cookie::{CookieStore, Jar};
+
+    let mut app = real_app().await?;
+    let jar = Arc::new(Jar::default());
+    app.client = Client::builder()
+        .no_proxy()
+        .cookie_provider(jar.clone())
+        .build()?;
+    let first = reserve(&app).await?;
+
+    // Send the first tab's request now, but deliver its response cookies only
+    // after the next tab has reserved another job in the same browser.
+    let url = reqwest::Url::parse(&app.url(first["text"].as_str().unwrap()))?;
+    let delayed = Client::builder()
+        .no_proxy()
+        .build()?
+        .post(url.clone())
+        .header("cookie", jar.cookies(&url).context("reservation cookie")?)
+        .form(&[("model", "shakkelha"), ("text", "مرحبا")])
+        .send()
+        .await?
+        .error_for_status()?;
+    finished(&app, first["next"].as_str().unwrap()).await?;
+    let second = reserve(&app).await?;
+    jar.set_cookies(&mut delayed.headers().get_all("set-cookie").iter(), &url);
+
+    let response = app
+        .client
+        .post(app.url(second["cancel"].as_str().unwrap()))
+        .header("accept", "application/json")
+        .send()
+        .await?;
+    let reply = json_reply(response, StatusCode::OK).await?;
+    assert_eq!(reply["cancelled"], true);
+    assert_eq!(reply["next"], second["next"]);
+    app.stop().await
+}
+
+#[tokio::test]
+#[ignore = "requires the verified model cache and native ONNX Runtime"]
 async fn real_http_models_match_reference_outputs_and_retain_the_original_text()
 -> anyhow::Result<()> {
     let app = real_app().await?;
@@ -637,4 +678,17 @@ async fn terminal_workspace_observer_releases_the_disk_result_while_socket_stays
     assert!(!path.exists());
     drop(socket);
     app.stop().await
+}
+
+#[tokio::test]
+async fn workspace_observer_reports_a_dropped_upload() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let result = runtime::assert_dropped_upload_missing(
+        &app,
+        &app.diacritization.queue,
+        "/diacritize/observe",
+    )
+    .await;
+    app.stop().await?;
+    result
 }

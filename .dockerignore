@@ -1,12 +1,14 @@
 *
 !Cargo.toml
 !Cargo.lock
+!mise.toml
 !rust-toolchain.toml
 !src/
 !src/**
 !crates/
 !crates/**
 !deploy/
+!deploy/install-topcoat.sh
 !deploy/pdfium.sh
 !deploy/onnxruntime.sh
 !deploy/tashkeel-models.sh

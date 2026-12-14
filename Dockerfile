@@ -19,14 +19,15 @@ RUN sh /deploy/onnxruntime.sh "$TARGETARCH" /onnxruntime \
     && sh /deploy/tashkeel-models.sh /models \
     && sh /deploy/waraqa-models.sh /models
 
-FROM rust:1.99.1-trixie AS builder
+FROM rust:1.100.1-trixie AS builder
 ENV CARGO_TARGET_DIR=/build/target
 WORKDIR /build
+COPY mise.toml deploy/install-topcoat.sh ./
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
-    cargo install --locked --version 0.10.0 topcoat-cli
+    sh install-topcoat.sh
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src/ src/

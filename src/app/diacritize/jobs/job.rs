@@ -1,34 +1,30 @@
 //! One diacritization job: submission, live status, cancellation, and streamed files.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use serde::Deserialize;
-use tokio::io::AsyncWriteExt;
 use topcoat::{
     Result,
-    context::{Cx, app_context},
+    context::{Cx, context},
     cookie::{Cookies, signed_cookies},
     icon::icon,
     router::{
         StatusCode,
-        content::{
-            Form, Json,
-            multipart::{Field, Multipart},
-        },
+        content::{Form, Json, multipart::Multipart},
         error::{RouterErrorExt, not_found, see_other},
-        href, module_param, page, path_param,
+        href, module_param, page,
         request::headers,
         response::{IntoResponse, Response},
         route,
     },
-    runtime::{connected, shard},
-    view::{View, ViewExt, component, emit, live, view},
+    runtime::shard,
+    view::{View, component, view},
 };
 
-use super::{COOKIE, Reply, error, rejected, remember, unavailable};
+use super::{COOKIE, Reply, error, rejected, unavailable};
 use crate::tools::diacritization::{
-    Diacritization, Document, DocumentKind, MAX_UPLOAD_BYTES, Model, Problem, SubmitError,
-    UploadedDocument, download_name,
+    Diacritization, Document, DocumentKind, Model, Problem, SubmitError, UploadedDocument,
+    download_name,
 };
 use crate::{
     app::{diacritize, download::stream_file},
@@ -38,18 +34,20 @@ use crate::{
     result_controls::{self, COPY_SCRIPT, CopyAll, DownloadLink},
 };
 
-module_param!(pub id: JobId, error = not_found);
-
-const HEARTBEAT: Duration = Duration::from_secs(30);
+module_param!(pub id: JobId else not_found);
 
 #[page]
 pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
     crate::workspace::private_response(cx);
-    let id = path_param::<Id>(cx)?.clone();
+    let id = id(cx)?.clone();
     let locale = Locale::of(cx);
-    let exists = app_context::<Diacritization>(cx).queue.watch(&id).is_some();
+    let exists = context::<Diacritization>(cx).queue.contains(&id);
     Ok(view! {
-        diacritize::tool_hero(locale: locale, lead: false)
+        crate::app::tool_hero(
+            locale: locale,
+            name: locale.text().diacritization.name,
+            lead: None
+        )
         <section class="workspace">
             <div class="container workspace-layout">
                 if exists {
@@ -72,43 +70,11 @@ pub(in crate::app::diacritize) async fn page(cx: &Cx) -> Result<impl View> {
 /// A job link is the existing read capability. Cancellation stays on its HTTP route.
 #[shard("/diacritize/observe")]
 pub(crate) async fn observe(cx: &Cx, job: String) -> Result<impl View> {
-    crate::workspace::private_response(cx);
     let locale = Locale::of(cx);
-    let id = if job.is_empty() {
-        None
-    } else {
-        Some(job.parse::<JobId>().map_err(|_| not_found())?)
-    };
-    Ok(view! {
-        cx =>
-        if let Some(id) = id {
-            (live! {
-                let Some(mut watch) = app_context::<Diacritization>(cx).queue.watch(&id) else {
-                    return emit! {
-                        <div data-job-id=(id.to_string()) data-phase="missing">
-                            <p class="status">(locale.text().workspace.missing)</p>
-                        </div>
-                    };
-                };
-                loop {
-                    let status = watch.status();
-                    let finished = status.is_finished();
-                    let token = emit! {
-                        job_status(locale: locale, id: id.clone(), status: status)
-                    }?;
-                    if finished || !connected(cx) {
-                        drop(watch);
-                        break Ok(token);
-                    }
-                    tokio::select! {
-                        changed = watch.changed() => if !changed { break Ok(token); },
-                        () = tokio::time::sleep(HEARTBEAT) => {}
-                    }
-                }
-            })
-        }
-    }
-    .boxed())
+    let queue = &context::<Diacritization>(cx).queue;
+    crate::workspace::observe(cx, &job, queue, move |id, status| {
+        view! { job_status(locale: locale, id: id, status: status) }
+    })
 }
 
 #[component]
@@ -125,7 +91,7 @@ async fn job_status(
         Status::Waiting { position } => locale.diacritization_waiting(*position),
         Status::Running { .. } => text.running.into(),
         Status::Done(_) => text.done.into(),
-        Status::Failed => app_context::<Diacritization>(cx)
+        Status::Failed => context::<Diacritization>(cx)
             .queue
             .failure(&id)
             .and_then(|error| error.downcast_ref::<Problem>().copied())
@@ -137,20 +103,9 @@ async fn job_status(
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.into(),
         Status::Cancelled(CancelReason::User) => locale.text().cancelled_user.into(),
     };
-    let (state, state_icon) = match &status {
-        Status::Reserved | Status::Waiting { .. } => ("waiting", Some(icons::WAITING)),
-        Status::Running { .. } => ("running", None),
-        Status::Done(_) => ("done", Some(icons::DONE)),
-        Status::Cancelled(CancelReason::User) => ("cancelled", None),
-        Status::Failed | Status::Cancelled(_) => ("failed", Some(icons::FAILED)),
-    };
-    let phase = match &status {
-        Status::Reserved => "reserved",
-        Status::Waiting { .. } => "queued",
-        Status::Running { .. } => "processing",
-        Status::Done(_) => "completed",
-        Status::Cancelled(CancelReason::User) => "cancelled",
-        Status::Failed | Status::Cancelled(_) => "failed",
+    let (phase, state, state_icon) = match &status {
+        Status::Cancelled(CancelReason::User) => ("cancelled", "cancelled", None),
+        _ => crate::workspace::job_state(&status),
     };
     let percent = match &status {
         Status::Running { percent, .. } => Some(*percent),
@@ -215,12 +170,12 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
         } else {
             text.download_text
         },
-        href: href!(download_result, Id(id.clone())).resolve(cx),
+        href: href!(download_result, id: id.clone()).resolve(cx),
     }];
     if document.text.is_none() {
         downloads.push(DownloadLink {
             label: text.download_original,
-            href: href!(download_original, Id(id.clone())).resolve(cx),
+            href: href!(download_original, id: id.clone()).resolve(cx),
         });
     }
     let copy = document
@@ -286,16 +241,16 @@ struct TextSubmission {
     text: String,
 }
 
-#[route(POST "./text")]
+#[route(POST "./text", with(crate::app::upload::TEXT_LIMIT))]
 pub(super) async fn submit_text(
     cx: &Cx,
     Form(input): Form<TextSubmission>,
 ) -> Result<(StatusCode, Json<Reply>)> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     if !tool.is_available() {
         return Ok(unavailable(cx));
     }
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     let reservation = match tool.queue.begin_upload(id) {
         Ok(reservation) => reservation,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -317,13 +272,13 @@ pub(super) async fn submit_text(
     })
 }
 
-#[route(POST "./document")]
+#[route(POST "./document", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
-    let tool = app_context::<Diacritization>(cx);
+    let tool = context::<Diacritization>(cx);
     if !tool.is_available() {
         return Ok(unavailable(cx));
     }
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     let reservation = match tool.queue.begin_upload(id) {
         Ok(reservation) => reservation,
         Err(rejection) => return Ok(rejected(cx, rejection)),
@@ -353,7 +308,7 @@ fn chosen_model(cx: &Cx, value: &str) -> Result<Model, (StatusCode, &'static str
     let model = value
         .parse()
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, text.choose_model))?;
-    if !app_context::<Diacritization>(cx).model_available(model) {
+    if !context::<Diacritization>(cx).model_available(model) {
         return Err((StatusCode::SERVICE_UNAVAILABLE, text.model_unavailable));
     }
     Ok(model)
@@ -367,12 +322,11 @@ fn problem_reply(cx: &Cx, problem: Problem) -> (StatusCode, Json<Reply>) {
 }
 
 fn accepted(cx: &Cx, id: &JobId) -> (StatusCode, Json<Reply>) {
-    remember(cx, id);
     (
         StatusCode::OK,
         Json(Reply::Next {
             job_id: id.to_string(),
-            next: href!(page, Id(id.clone())).resolve(cx),
+            next: href!(page, id: id.clone()).resolve(cx),
         }),
     )
 }
@@ -388,15 +342,10 @@ async fn receive(
                 if model.is_some() {
                     return Ok(Err(Problem::WrongType));
                 }
-                // Model identifiers are short; never collect an arbitrary multipart field.
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    if bytes.len() + chunk.len() > 32 {
-                        return Ok(Err(Problem::WrongType));
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                model = Some(String::from_utf8(bytes).unwrap_or_default());
+                let Some(value) = crate::app::upload::model(&mut field).await? else {
+                    return Ok(Err(Problem::WrongType));
+                };
+                model = Some(value);
             }
             Some("file") => {
                 if received.is_some() {
@@ -407,7 +356,8 @@ async fn receive(
                     Ok(document) => document,
                     Err(problem) => return Ok(Err(problem)),
                 };
-                if !save(&mut field, &document.path).await? {
+                let file = tokio::fs::File::create(&document.path).await?;
+                if !crate::app::upload::save(&mut field, file).await? {
                     return Ok(Err(Problem::TooLarge));
                 }
                 received = Some((document, name));
@@ -420,20 +370,6 @@ async fn receive(
         .ok_or(Problem::Missing))
 }
 
-async fn save(field: &mut Field<'_>, path: &std::path::Path) -> Result<bool> {
-    let mut file = tokio::fs::File::create(path).await?;
-    let mut size = 0;
-    while let Some(chunk) = field.chunk().await? {
-        size += chunk.len() as u64;
-        if size > MAX_UPLOAD_BYTES {
-            return Ok(false);
-        }
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(true)
-}
-
 pub(in crate::app::diacritize) fn owns_job(cx: &Cx, id: &JobId) -> bool {
     signed_cookies(cx)
         .get(COOKIE)
@@ -442,14 +378,14 @@ pub(in crate::app::diacritize) fn owns_job(cx: &Cx, id: &JobId) -> bool {
         == Some(id)
 }
 
-#[route(POST "./cancel")]
+#[route(POST "./cancel", with(crate::app::upload::TEXT_LIMIT))]
 pub(in crate::app::diacritize) async fn cancel(cx: &Cx) -> Result<Response> {
-    let id = path_param::<Id>(cx)?;
+    let id = id(cx)?;
     if !owns_job(cx, id) {
         return Err(not_found().into());
     }
-    let cancelled = app_context::<Diacritization>(cx).queue.cancel(id);
-    let next = href!(page, Id(id.clone())).resolve(cx);
+    let cancelled = context::<Diacritization>(cx).queue.cancel(id);
+    let next = href!(page, id: id.clone()).resolve(cx);
     if headers(cx)
         .get("accept")
         .is_some_and(|value| value == "application/json")
@@ -487,8 +423,8 @@ async fn download_original(cx: &Cx) -> Result<Response> {
 }
 
 fn finished(cx: &Cx) -> Result<Arc<Document>> {
-    let id = path_param::<Id>(cx)?;
-    Ok(app_context::<Diacritization>(cx)
+    let id = id(cx)?;
+    Ok(context::<Diacritization>(cx)
         .queue
         .result(id)
         .ok_or_not_found()?)

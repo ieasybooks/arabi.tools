@@ -92,6 +92,8 @@ async fn transcribe_fixture(
         if extension == "txt" {
             assert!(body.lines().all(|line| line == ARABIC_TEXT), "{body}");
         } else {
+            // Four speech segments, each with one gap retry for the short mock reply.
+            assert_eq!(body.trim().split("\n\n").count(), 8, "{body}");
             assert_subtitles(&body)?;
             assert_cues_shown(&page, &body)?;
         }
@@ -571,6 +573,24 @@ async fn refused_upload(name: &str, audio: &[u8], message: &str) -> anyhow::Resu
         1,
         "invalid files must not reach dictation"
     );
+    app.stop().await
+}
+
+#[tokio::test]
+async fn refuses_multiple_recordings_in_one_job_and_allows_retry() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let upload = app.reserve().await?;
+    let files = multipart::Form::new()
+        .part("file", multipart::Part::bytes(MP3).file_name("first.mp3"))
+        .part("file", multipart::Part::bytes(M4A).file_name("second.m4a"));
+    let response = app
+        .client
+        .post(app.url(&upload))
+        .multipart(files)
+        .send()
+        .await?;
+    json_reply(response, StatusCode::UNPROCESSABLE_ENTITY).await?;
+    app.reserve().await?;
     app.stop().await
 }
 
@@ -1364,4 +1384,17 @@ async fn workspace_terminal_observer_does_not_retain_a_transcript_after_expiry()
     assert!(app.transcription.queue.result(&id).is_none());
     drop(socket);
     app.stop().await
+}
+
+#[tokio::test]
+async fn workspace_observer_reports_a_dropped_upload() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let result = runtime::assert_dropped_upload_missing(
+        &app,
+        &app.transcription.queue,
+        "/transcribe/observe",
+    )
+    .await;
+    app.stop().await?;
+    result
 }
