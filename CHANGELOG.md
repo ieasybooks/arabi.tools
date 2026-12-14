@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.10.2](https://github.com/ieasybooks/arabi.tools/compare/v0.10.1...v0.10.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update tafrigh and tafrigh-wit to 0.7.1 ([c4f2657](https://github.com/ieasybooks/arabi.tools/commit/c4f265727e18f4c0f70e40bbf28e0357ab67dfa6))
+* update tafrigh to 0.7.1 and restore focus during upload recovery ([b1d3fe0](https://github.com/ieasybooks/arabi.tools/commit/b1d3fe057c7a5ce9a6dccbe54e5b3a7f6cf8b16d))
+* **upload:** restore focus before hiding a revoked recovery link ([8aa2a4d](https://github.com/ieasybooks/arabi.tools/commit/8aa2a4d3c394a30ac7f6eace83e6c0dcd545c8ee))
+
 ## [0.10.1](https://github.com/ieasybooks/arabi.tools/compare/v0.10.0...v0.10.1) (2026-12-14)
 
 
