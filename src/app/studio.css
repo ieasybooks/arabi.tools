@@ -461,6 +461,12 @@
   margin: 0;
   padding-block: 6px;
 }
+.diacritize-panel .dropzone-hint {
+  margin-top: 6px;
+}
+.diacritize-panel .try-file {
+  margin-top: 0;
+}
 .diacritize-panel .dropzone-icon {
   display: none;
 }
@@ -1230,6 +1236,13 @@
     border-end-start-radius: 16px;
   }
 }
+@media (max-width: 640px) {
+  .diacritize-box:not(:has(.result)) #diacritize-text-panel .diacritize-text {
+    min-block-size: var(--dz-field);
+    block-size: var(--dz-field);
+    field-sizing: fixed;
+  }
+}
 @media (max-width: 600px) {
   .container {
     width: calc(100% - 40px);
@@ -1296,6 +1309,12 @@
   .sub {
     font-size: 16px;
     margin-top: 4px;
+  }
+  .ocr .dropzone:not([data-selected='true']) {
+    padding-block: 10px;
+  }
+  .ocr .dropzone-icon {
+    margin-bottom: 10px;
   }
   .transcribe .dropzone-icon {
     margin-bottom: 18px;
@@ -1417,11 +1436,7 @@
   .diacritize-box:not(:has(.result)) {
     --dz-field: 70px;
   }
-  .diacritize-box:not(:has(.result)) #diacritize-text-panel .diacritize-text {
-    min-block-size: 70px;
-    block-size: 70px;
-    field-sizing: fixed;
-  }
+
   .showmore bdi {
     white-space: nowrap;
   }
@@ -1440,6 +1455,22 @@
   }
   .result .player {
     padding: 8px;
+  }
+}
+/* Reserve room for the longest engine disclosure in each language. */
+@media (max-width: 530px), (min-width: 961px) and (max-width: 1280px) {
+  .work:lang(en) [data-workspace] > .privacy-note {
+    min-height: 3lh;
+  }
+}
+@media (max-width: 420px) {
+  .work:lang(ar) [data-workspace] > .privacy-note {
+    min-height: 3lh;
+  }
+}
+@media (max-width: 385px) {
+  .work:lang(en) [data-workspace] > .privacy-note {
+    min-height: 4lh;
   }
 }
 @media (max-width: 379px) {

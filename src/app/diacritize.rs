@@ -326,7 +326,7 @@ async fn document_input(cx: &Cx, locale: Locale) -> Result<impl View> {
                     aria-describedby="diacritize-error"
                 >
                 studio::picker(locale: locale, tool: Tool::Vowels)
-                <p class="dropzone-hint">(locale.diacritization_limits())</p>
+                <p class="dropzone-hint">(locale.document_hint())</p>
                 crate::workspace::file_row(locale: locale, kinds: KINDS)
             </div>
         </div>

@@ -145,3 +145,34 @@ for (const [path, extension] of [
     }
   });
 }
+
+for (const lang of ['ar', 'en']) {
+  test(
+    'phone input and example stay aligned across modes and engines in ' + lang,
+    async ({ page, context, baseURL }) => {
+      await context.addCookies([{ name: 'lang', value: lang, url: baseURL }]);
+      const anchors = new Set();
+      async function measure() {
+        await page.evaluate(() => document.fonts.ready);
+        const top = (selector) =>
+          page.locator(selector).evaluate((node) => Math.round(node.getBoundingClientRect().top + scrollY));
+        anchors.add([await top('[data-workspace]'), await top('.sample-card')].join('/'));
+      }
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 850 });
+        anchors.clear();
+        await page.goto('/');
+        await measure();
+        await page.goto('/diacritize');
+        await measure();
+        await page.locator('[name=input_mode][value=document]').check();
+        await measure();
+        await page.goto('/ocr');
+        await measure();
+        await page.locator('.model-choice input').last().check();
+        await measure();
+        expect([...anchors]).toHaveLength(1);
+      }
+    },
+  );
+}

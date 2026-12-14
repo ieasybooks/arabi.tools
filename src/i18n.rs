@@ -248,16 +248,14 @@ impl Locale {
                     Engine::Drive => "نتعرّف على اللغة تلقائيًا.",
                     Engine::Waraqa => "مخصّص للعربية ويحافظ على التشكيل.",
                 };
-                format!(
-                    "ملف PDF أو JPG أو PNG واحد، حتى {megabytes} ميغابايت و{pages} صفحة. {note}"
-                )
+                format!("PDF أو JPG أو PNG، حتى {megabytes} ميغابايت و{pages} صفحة. {note}")
             }
             Self::En => {
                 let note = match engine {
-                    Engine::Drive => "The language is detected automatically.",
-                    Engine::Waraqa => "Built for Arabic and preserves diacritics.",
+                    Engine::Drive => "Automatic language detection.",
+                    Engine::Waraqa => "Arabic with diacritics.",
                 };
-                format!("One PDF, JPG or PNG, up to {megabytes} MB and {pages} pages. {note}")
+                format!("PDF, JPG or PNG · {megabytes} MB · {pages} pages. {note}")
             }
         }
     }
@@ -326,6 +324,14 @@ impl Locale {
             .character_count
             .replace("{count}", &count.to_string())
             .replace("{max}", &MAX_TEXT_CHARACTERS.to_string())
+    }
+
+    pub fn document_hint(self) -> String {
+        let mb = max_megabytes();
+        match self {
+            Self::Ar => format!("TXT بترميز UTF-8 أو DOCX، حتى {mb} ميغابايت."),
+            Self::En => format!("UTF-8 TXT or DOCX, up to {mb} MB."),
+        }
     }
 
     pub fn diacritization_limits(self) -> String {
@@ -1013,7 +1019,7 @@ static EN: Text = Text {
         scan: ToolText {
             nav: "Extract text",
             heading: "Text from images",
-            sub: "Get editable text from images and PDFs.",
+            sub: "Extract text from images and PDFs.",
             kind: "Extracted text",
             more: "Compare text",
             usage: "Select a word to magnify it. Use the arrows to change sentences. Open the comparison to search and check the page.",
