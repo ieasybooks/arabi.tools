@@ -25,6 +25,7 @@ use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
 use crate::result_controls::{self, CopyAll, DownloadLink};
+use crate::studio;
 use crate::tools::ocr::{Document, DocumentProblem, Engine, Ocr, UploadedDocument, download_name};
 
 const PDF_MODULE: Asset = asset!("../../vendor/pdfjs/pdf.min.mjs");
@@ -193,17 +194,6 @@ async fn job_status(
 #[component]
 async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> Result<impl View> {
     let text = &locale.text().ocr;
-    let review = &text.review;
-    let labels = serde_json::to_string(review)?;
-    let resources = PDF_RESOURCES
-        .iter()
-        .map(|(name, asset)| (*name, asset_config(cx).resolve(cx, *asset)))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let resources = serde_json::to_string(&resources)?;
-    let all_blank = document
-        .pages
-        .iter()
-        .all(|content| content.trim().is_empty());
     let downloads = vec![
         DownloadLink {
             label: text.download_text,
@@ -219,11 +209,90 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
         },
     ];
     Ok(view! {
+        reader(
+            locale: locale,
+            id: id.to_string(),
+            source: Pages::Job(document),
+            downloads: downloads
+        )
+    })
+}
+
+#[component]
+pub(in crate::app::ocr) async fn example(cx: &Cx, locale: Locale) -> Result<impl View> {
+    let text = &locale.text().ocr;
+    let downloads = vec![
+        DownloadLink {
+            label: text.download_text,
+            href: asset_config(cx).resolve(cx, asset!("../../samples/page.txt")),
+        },
+        DownloadLink {
+            label: text.download_docx,
+            href: asset_config(cx).resolve(cx, asset!("../../samples/page.docx")),
+        },
+        DownloadLink {
+            label: text.download_json,
+            href: asset_config(cx).resolve(cx, asset!("../../samples/page.json")),
+        },
+    ];
+    Ok(view! {
+        reader(
+            locale: locale,
+            id: "sample".to_owned(),
+            source: Pages::Sample(
+                [include_str!("../../samples/page.txt").trim_end().to_owned()],
+            ),
+            downloads: downloads
+        )
+    })
+}
+
+#[derive(Clone)]
+enum Pages {
+    Job(Arc<Document>),
+    Sample([String; 1]),
+}
+
+impl Pages {
+    fn texts(&self) -> &[String] {
+        match self {
+            Self::Job(job) => &job.pages,
+            Self::Sample(pages) => pages,
+        }
+    }
+}
+
+#[component]
+async fn reader(
+    cx: &Cx,
+    locale: Locale,
+    id: String,
+    source: Pages,
+    downloads: Vec<DownloadLink>,
+) -> Result<impl View> {
+    let text = &locale.text().ocr;
+    let review = &text.review;
+    let labels = serde_json::to_string(review)?;
+    let resources = PDF_RESOURCES
+        .iter()
+        .map(|(name, asset)| (*name, asset_config(cx).resolve(cx, *asset)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let resources = serde_json::to_string(&resources)?;
+    let (name, engine) = match &source {
+        Pages::Job(job) => (job.name.clone(), Some(job.engine)),
+        Pages::Sample(_) => (locale.text().desk.title.to_owned(), None),
+    };
+    let all_blank = source
+        .texts()
+        .iter()
+        .all(|content| content.trim().is_empty());
+    Ok(view! {
         <div
             class="result ocr-review"
             data-result="ocr"
-            data-job-id=(id.to_string())
-            data-model=(locale.ocr_engine(document.engine))
+            data-job-id=(id.as_str())
+            data-model=(engine.map(|model| locale.ocr_engine(model)))
+            data-sample-page=(engine.is_none().then_some(studio::PAGE))
             data-labels=(labels)
             data-pdf-module=(PDF_MODULE)
             data-pdf-worker=(PDF_WORKER)
@@ -233,26 +302,29 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
         >
             result_controls::result_header(
                 locale: locale,
-                name: document.name.clone(),
+                name: name,
+                example: engine.is_none().then_some(studio::Tool::Scan),
                 copy: Some(CopyAll::Ocr),
                 downloads: downloads
             )
             if all_blank {
                 <p class="ocr-empty-document">(review.all_blank)</p>
             }
-            review_controls(locale: locale, id: id.clone(), pages: document.pages.len())
+            review_controls(locale: locale, id: id.clone(), pages: source.texts().len())
             result_controls::copy_feedback(locale: locale)
             <div class="ocr-panels">
                 source_panel(locale: locale, id: id.clone())
-                text_panel(locale: locale, document: document.clone())
+                text_panel(locale: locale, source: source)
             </div>
-            crate::workspace::privacy_note(text: locale.ocr_privacy(document.engine))
+            if let Some(model) = engine {
+                crate::workspace::privacy_note(text: locale.ocr_privacy(model))
+            }
         </div>
     })
 }
 
 #[component]
-async fn text_panel(cx: &Cx, locale: Locale, document: Arc<Document>) -> Result<impl View> {
+async fn text_panel(cx: &Cx, locale: Locale, source: Pages) -> Result<impl View> {
     let text = &locale.text().ocr;
     let review = &text.review;
     Ok(view! {
@@ -271,7 +343,7 @@ async fn text_panel(cx: &Cx, locale: Locale, document: Arc<Document>) -> Result<
                     role="list"
                     aria-label=(text.preview_title)
                 >
-                    for (number, content) in (1..).zip(&document.pages) {
+                    for (number, content) in (1..).zip(source.texts()) {
                         <li class="ocr-page">
                             <h3>(locale.page_number(number))</h3>
                             <p class="ocr-page-text" data-ocr-page-text="" dir="auto">
@@ -291,7 +363,7 @@ async fn text_panel(cx: &Cx, locale: Locale, document: Arc<Document>) -> Result<
 /// The viewer's one toolbar, over both columns: above the source, the Original/Text switch on
 /// narrow screens, the page navigator, then the zoom; above the text, the search.
 #[component]
-async fn review_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
+async fn review_controls(cx: &Cx, locale: Locale, id: String, pages: usize) -> Result<impl View> {
     let page_error_id = format!("ocr-page-error-{id}");
     Ok(view! {
         <div class="result-toolbar ocr-toolbar" data-ocr-controls="" hidden=(true)>
@@ -320,7 +392,7 @@ async fn review_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Re
 /// The navigator runs in the page's direction, each number isolated left to right, so Arabic reads
 /// it from the right as English does from the left: previous, this page, its total, next.
 #[component]
-async fn page_controls(cx: &Cx, locale: Locale, id: JobId, pages: usize) -> Result<impl View> {
+async fn page_controls(cx: &Cx, locale: Locale, id: String, pages: usize) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     let page_error_id = format!("ocr-page-error-{id}");
     Ok(view! {
@@ -431,7 +503,7 @@ async fn zoom_controls(cx: &Cx, locale: Locale) -> Result<impl View> {
 }
 
 #[component]
-async fn source_panel(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
+async fn source_panel(cx: &Cx, locale: Locale, id: String) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     Ok(view! {
         <section class="ocr-source-panel">
@@ -453,7 +525,7 @@ async fn source_panel(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
 }
 
 #[component]
-async fn source_picker(cx: &Cx, locale: Locale, id: JobId) -> Result<impl View> {
+async fn source_picker(cx: &Cx, locale: Locale, id: String) -> Result<impl View> {
     let review = &locale.text().ocr.review;
     let source_error_id = format!("ocr-source-error-{id}");
     Ok(view! {

@@ -1,6 +1,7 @@
 //! The OCR tool's upload page.
 
 mod jobs;
+use crate::studio::{self, Tool};
 
 use topcoat::{
     Result,
@@ -30,10 +31,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let text = &locale.text().ocr;
     let ocr = context::<Ocr>(cx);
     Ok(view! {
-        super::tool_hero(locale: locale, name: text.name, lead: Some(text.description))
         <section class="workspace">
-            <div class="container workspace-layout">
+            <div class="container workspace-layout work ocr">
                 <div class="workspace-entry">
+                    studio::heading(locale: locale, tool: Tool::Scan)
                     if let Some(default_engine) = ocr.default_engine() {
                         match ocr.queue.availability(client_ip(cx)) {
                             Err(rejection) => {
@@ -61,6 +62,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </div>
                     }
                 </div>
+                studio::card(locale: locale, tool: Tool::Scan)
             </div>
         </section>
         crate::workspace::review_scripts(review: REVIEW_SCRIPT, upload: true)
@@ -107,6 +109,7 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
                 data-kilobytes=(workspace.kilobytes)
                 data-megabytes=(workspace.megabytes)
             >
+                model_choice(locale: locale, selected: default_engine)
                 <div class="dropzone">
                     <input
                         id="document"
@@ -116,14 +119,10 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
                         aria-label=(text.file_label)
                         aria-describedby="upload-error"
                     >
-                    <span class="dropzone-icon">
-                        icon(data: icons::UPLOAD, size: 24)
-                    </span>
-                    <p class="dropzone-title">(text.choose_file)</p>
+                    studio::picker(locale: locale, tool: Tool::Scan)
                     <p class="dropzone-hint">(locale.ocr_limits(default_engine))</p>
                     crate::workspace::file_row(locale: locale, kinds: KINDS)
                 </div>
-                model_choice(locale: locale, selected: default_engine)
                 <div class="form-actions">
                     <button type="submit" class="button primary" disabled=(true)>
                         (text.submit)
@@ -150,7 +149,7 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
             <div class="workspace-observer" hidden=(true)>
                 jobs::job::observe(job: $(job.get()))
             </div>
-            crate::workspace::review(locale: locale, placeholder: None)
+            crate::workspace::review(locale: locale)
         </div>
         <noscript><p class="notice">(text.needs_javascript)</p></noscript>
     })
@@ -176,12 +175,29 @@ async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl 
                         checked=(selected == engine)
                         disabled=(!ocr.engine_available(engine))
                     >
-                    <bdi
-                        lang=(if engine == Engine::Drive { "en" } else { locale.code() })
-                        dir=(if engine == Engine::Drive { "ltr" } else { locale.dir() })
-                    >
-                        (locale.ocr_engine(engine))
-                    </bdi>
+                    <span class="model-info">
+                        <bdi
+                            lang=(if engine == Engine::Drive {
+                                "en"
+                            } else {
+                                locale.code()
+                            })
+                            dir=(if engine == Engine::Drive {
+                                "ltr"
+                            } else {
+                                locale.dir()
+                            })
+                        >
+                            (locale.ocr_engine(engine))
+                        </bdi>
+                        <small aria-hidden="true">
+                            (locale
+                                .text()
+                                .desk
+                                .pages
+                                .replace("{n}", &engine.max_pages().to_string()))
+                        </small>
+                    </span>
                 </label>
             }
         </fieldset>
@@ -200,4 +216,25 @@ pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
         locale.text().ocr.description.to_owned(),
         "MultimediaApplication",
     )
+}
+
+#[page("./sample")]
+pub(crate) async fn sample(cx: &Cx) -> Result<impl View> {
+    let locale = Locale::of(cx);
+    Ok(view! {
+        <section class="container sample-result">
+            jobs::job::example(locale: locale)
+            <div class="sample-links">
+                <a href=(href!(page))>
+                    <span class="forward">icon(data: icons::BACK, size: 18)</span>
+                    (Tool::Scan.labels(locale).nav)
+                </a>
+                <a href=(studio::PAGE) download="fajr.pdf">
+                    icon(data: icons::DOWNLOAD, size: 18)
+                    (locale.text().desk.original)
+                </a>
+            </div>
+        </section>
+        crate::workspace::review_scripts(review: REVIEW_SCRIPT, upload: false)
+    })
 }

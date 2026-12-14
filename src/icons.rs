@@ -1,4 +1,4 @@
-//! Icons used across the site, each drawn in the text color. All are Heroicons (MIT,
+//! Icons used across the site, each drawn in the text color. Includes Heroicons (MIT,
 //! github.com/tailwindlabs/heroicons): outline icons are 24 px, solid icons 20 px, and micro icons
 //! 16 px.
 
@@ -9,22 +9,7 @@ pub const UPLOAD: IconData = IconData::unescaped_unchecked(
     ViewBox::new(0.0, 0.0, 24.0, 24.0),
     r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"/></g>"#,
 );
-/// Free to use.
-pub const FREE: IconData = IconData::unescaped_unchecked(
-    ViewBox::new(0.0, 0.0, 24.0, 24.0),
-    r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M21 11.25v8.25a1.5 1.5 0 0 1-1.5 1.5H5.25a1.5 1.5 0 0 1-1.5-1.5v-8.25M12 4.875A2.625 2.625 0 1 0 9.375 7.5H12m0-2.625V7.5m0-2.625A2.625 2.625 0 1 1 14.625 7.5H12m0 0V21m-8.625-9.75h18c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125h-18c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z"/></g>"#,
-);
-/// Files are deleted.
-pub const PRIVATE: IconData = IconData::unescaped_unchecked(
-    ViewBox::new(0.0, 0.0, 24.0, 24.0),
-    r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z"/></g>"#,
-);
-/// Made for Arabic.
-pub const ARABIC: IconData = IconData::unescaped_unchecked(
-    ViewBox::new(0.0, 0.0, 24.0, 24.0),
-    r#"<g fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="m10.5 21 5.25-11.25L21 21m-9-3h7.5M3 5.621a48.474 48.474 0 0 1 6-.371m0 0c1.12 0 2.233.038 3.334.114M9 5.25V3m3.334 2.364C11.176 10.658 7.69 15.08 3 17.502m9.334-12.138c.896.061 1.785.147 2.666.257m-4.589 8.495a18.023 18.023 0 0 1-3.827-5.802"/></g>"#,
-);
-/// A document: a chosen PDF, DOCX or TXT file, or a finished result.
+/// A document.
 pub const DOCUMENT: IconData = IconData::unescaped_unchecked(
     ViewBox::new(0.0, 0.0, 20.0, 20.0),
     r#"<g fill="currentColor"><path fill-rule="evenodd" d="M4.5 2A1.5 1.5 0 0 0 3 3.5v13A1.5 1.5 0 0 0 4.5 18h11a1.5 1.5 0 0 0 1.5-1.5V7.621a1.5 1.5 0 0 0-.44-1.06l-4.12-4.122A1.5 1.5 0 0 0 11.378 2H4.5Zm2.25 8.5a.75.75 0 0 0 0 1.5h6.5a.75.75 0 0 0 0-1.5h-6.5Zm0 3a.75.75 0 0 0 0 1.5h6.5a.75.75 0 0 0 0-1.5h-6.5Z" clip-rule="evenodd"/></g>"#,
@@ -123,4 +108,38 @@ pub const FORWARD: IconData = IconData::unescaped_unchecked(
 pub const TRANSLATE: IconData = IconData::unescaped_unchecked(
     ViewBox::new(0.0, 0.0, 16.0, 16.0),
     r#"<g fill="currentColor"><path fill-rule="evenodd" d="M11 5a.75.75 0 0 1 .688.452l3.25 7.5a.75.75 0 1 1-1.376.596L12.89 12H9.109l-.67 1.548a.75.75 0 1 1-1.377-.596l3.25-7.5A.75.75 0 0 1 11 5Zm-1.24 5.5h2.48L11 7.636 9.76 10.5ZM5 1a.75.75 0 0 1 .75.75v1.261a25.27 25.27 0 0 1 2.598.211.75.75 0 1 1-.2 1.487c-.22-.03-.44-.056-.662-.08A12.939 12.939 0 0 1 5.92 8.058c.237.304.488.595.752.873a.75.75 0 0 1-1.086 1.035A13.075 13.075 0 0 1 5 9.307a13.068 13.068 0 0 1-2.841 2.546.75.75 0 0 1-.827-1.252A11.566 11.566 0 0 0 4.08 8.057a12.991 12.991 0 0 1-.554-.938.75.75 0 1 1 1.323-.707c.049.09.099.181.15.271.388-.68.708-1.405.952-2.164a23.941 23.941 0 0 0-4.1.19.75.75 0 0 1-.2-1.487c.853-.114 1.72-.185 2.598-.211V1.75A.75.75 0 0 1 5 1Z" clip-rule="evenodd"/></g>"#,
+);
+pub const HELP: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 24.0, 24.0),
+    r#"<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM9 9a3 3 0 1 1 4.4 2.65c-1.3.65-1.4 1-1.4 2.35m0 3h.01"/>"#,
+);
+pub const BOOK: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 24.0, 24.0),
+    r#"<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14"/>"#,
+);
+pub const REPLAY: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 24.0, 24.0),
+    r#"<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M3 11a9 9 0 1 1 2 7M3 5v6h6"/>"#,
+);
+pub const PLAY: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 24.0, 24.0),
+    r#"<path fill="currentColor" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M7 5.3q0-1.3 1.2-.7l11 6.6q1.2.8 0 1.6l-11 6.6Q7 20 7 18.7Z"/>"#,
+);
+pub const PAUSE: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 24.0, 24.0),
+    r#"<path fill="currentColor" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M6 5h4v14H6zM14 5h4v14h-4z"/>"#,
+);
+pub const PEN: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 24.0, 24.0),
+    r#"<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M20.5 6.5 17.5 3 9 11.5l-2 6L13 15Zm-7-.2 3.3 3.5M4 21h15M3 11l3-1.5M6 6l3-1.5"/>"#,
+);
+
+pub const RECORDING_FILE: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 56.0, 56.0),
+    r##"<g stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="#e3f0e7" d="M29 5H14a5 5 0 0 0-5 5v36a5 5 0 0 0 5 5h26a5 5 0 0 0 5-5V19L31 5Z"/><path fill="#fff" d="M30 5v10a5 5 0 0 0 5 5h10Z"/><path d="M17 30v4m5-8v12m5-16v20m5-15v10m5-8v6"/></g>"##,
+);
+
+pub const PRINTED_FILE: IconData = IconData::unescaped_unchecked(
+    ViewBox::new(0.0, 0.0, 56.0, 56.0),
+    r##"<g stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="#e3f0e7" d="M29 5H14a5 5 0 0 0-5 5v36a5 5 0 0 0 5 5h26a5 5 0 0 0 5-5V19L31 5Z"/><path fill="#fff" d="M30 5v10a5 5 0 0 0 5 5h10Z"/><path d="M17 25h20m-20 6h20m-20 6h20m-13 6h13"/></g>"##,
 );

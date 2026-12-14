@@ -208,12 +208,16 @@ async fn result(cx: &Cx, locale: Locale, id: JobId, document: Arc<Document>) -> 
                 )
             </div>
             if let Some(text_result) = document.text.as_ref() {
+                <label class="mark-toggle timestamps-choice">
+                    <input type="checkbox" data-marks="" checked=(true)>
+                    (locale.text().desk.color)
+                </label>
                 <label class="reading-label" for="diacritized-text">
                     (text.result_label)
                 </label>
                 <textarea
                     id="diacritized-text"
-                    class="diacritize-text"
+                    class="diacritize-text marks"
                     name="result"
                     rows="7"
                     dir="auto"

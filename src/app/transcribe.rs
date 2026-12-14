@@ -1,6 +1,7 @@
 //! The transcription tool's upload page.
 
 mod jobs;
+use crate::studio::{self, Tool};
 
 use topcoat::{
     Result,
@@ -26,14 +27,19 @@ const KINDS: &[FileKind] = &[FileKind::Audio];
 
 #[page]
 pub async fn page(cx: &Cx) -> Result<impl View> {
+    Ok(view! { workspace() })
+}
+
+#[component]
+pub(super) async fn workspace(cx: &Cx) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = &locale.text().transcription;
     let transcription = context::<Transcription>(cx);
     Ok(view! {
-        super::tool_hero(locale: locale, name: text.name, lead: Some(text.description))
         <section class="workspace">
-            <div class="container workspace-layout">
+            <div class="container workspace-layout work transcribe">
                 <div class="workspace-entry">
+                    studio::heading(locale: locale, tool: Tool::Audio)
                     match transcription.queue.availability(client_ip(cx)) {
                         Err(rejection) => {
                             <div class="workspace-card">
@@ -55,6 +61,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         }
                     }
                 </div>
+                studio::card(locale: locale, tool: Tool::Audio)
             </div>
         </section>
         crate::workspace::review_scripts(review: REVIEW_SCRIPT, upload: true)
@@ -101,10 +108,7 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                         aria-label=(text.file_label)
                         aria-describedby="upload-error"
                     >
-                    <span class="dropzone-icon">
-                        icon(data: icons::UPLOAD, size: 24)
-                    </span>
-                    <p class="dropzone-title">(text.choose_file)</p>
+                    studio::picker(locale: locale, tool: Tool::Audio)
                     <p class="dropzone-hint">(locale.upload_limits())</p>
                     crate::workspace::file_row(locale: locale, kinds: KINDS)
                 </div>
@@ -131,7 +135,7 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
             <div class="workspace-observer" hidden=(true)>
                 jobs::job::observe(job: $(job.get()))
             </div>
-            crate::workspace::review(locale: locale, placeholder: None)
+            crate::workspace::review(locale: locale)
         </div>
         <noscript><p class="notice">(text.needs_javascript)</p></noscript>
     })
@@ -149,4 +153,25 @@ pub(crate) fn meta(cx: &Cx, locale: Locale, origin: &str) -> Option<PageMeta> {
         locale.transcription_summary(),
         "MultimediaApplication",
     )
+}
+
+#[page("./sample")]
+pub(crate) async fn sample(cx: &Cx) -> Result<impl View> {
+    let locale = Locale::of(cx);
+    Ok(view! {
+        <section class="container sample-result">
+            jobs::job::example(locale: locale)
+            <div class="sample-links">
+                <a href=(href!(page))>
+                    <span class="forward">icon(data: icons::BACK, size: 18)</span>
+                    (Tool::Audio.labels(locale).nav)
+                </a>
+                <a href=(studio::RECORDING) download="fajr.mp3">
+                    icon(data: icons::DOWNLOAD, size: 18)
+                    (locale.text().desk.original)
+                </a>
+            </div>
+        </section>
+        crate::workspace::review_scripts(review: REVIEW_SCRIPT, upload: false)
+    })
 }

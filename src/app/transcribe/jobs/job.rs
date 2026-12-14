@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tempfile::TempPath;
 use topcoat::{
     Result,
+    asset::{asset, asset_config},
     context::{Cx, context},
     cookie::{Cookie, Cookies, SameSite, cookies, time},
     icon::icon,
@@ -28,6 +29,7 @@ use crate::i18n::Locale;
 use crate::icons;
 use crate::queue::{CancelReason, JobId, Status};
 use crate::result_controls::{self, CopyAll, DownloadLink};
+use crate::studio;
 use crate::tools::transcription::{
     AudioProblem, Transcript, Transcription, check_audio, download_name, has_accepted_extension,
 };
@@ -181,6 +183,81 @@ async fn result(
     transcript: Arc<Transcript>,
 ) -> Result<impl View> {
     let text = &locale.text().transcription;
+    let downloads = vec![
+        DownloadLink {
+            label: text.download_text,
+            href: href!(download_text, id: id.clone()).resolve(cx),
+        },
+        DownloadLink {
+            label: text.download_srt,
+            href: href!(download_srt, id: id.clone()).resolve(cx),
+        },
+    ];
+    Ok(view! {
+        reader(
+            locale: locale,
+            id: id.to_string(),
+            transcript: transcript,
+            downloads: downloads,
+            example: false
+        )
+    })
+}
+
+#[component]
+pub(in crate::app::transcribe) async fn example(cx: &Cx, locale: Locale) -> Result<impl View> {
+    let text = &locale.text().transcription;
+    let srt = include_str!("../../samples/fajr.srt");
+    let transcript = Arc::new(Transcript {
+        name: locale.text().desk.title.to_owned(),
+        language: "ar".to_owned(),
+        text: studio::TRANSCRIPT.to_owned(),
+        srt: srt.to_owned(),
+        cues: srt
+            .trim()
+            .split("\n\n")
+            .map(|block| {
+                let mut lines = block.lines();
+                let (start, end) = lines.nth(1).unwrap().split_once(" --> ").unwrap();
+                crate::tools::transcription::Cue {
+                    start: start.to_owned(),
+                    end: end.to_owned(),
+                    text: lines.collect::<Vec<_>>().join(" "),
+                }
+            })
+            .collect(),
+    });
+    let downloads = vec![
+        DownloadLink {
+            label: text.download_text,
+            href: asset_config(cx).resolve(cx, asset!("../../samples/transcript.txt")),
+        },
+        DownloadLink {
+            label: text.download_srt,
+            href: asset_config(cx).resolve(cx, asset!("../../samples/fajr.srt")),
+        },
+    ];
+    Ok(view! {
+        reader(
+            locale: locale,
+            id: "sample".to_owned(),
+            transcript: transcript,
+            downloads: downloads,
+            example: true
+        )
+    })
+}
+
+#[component]
+async fn reader(
+    cx: &Cx,
+    locale: Locale,
+    id: String,
+    transcript: Arc<Transcript>,
+    downloads: Vec<DownloadLink>,
+    example: bool,
+) -> Result<impl View> {
+    let text = &locale.text().transcription;
     let review = &locale.text().review;
     // JSON escapes line endings that HTML attribute parsing would normalize.
     let copy_override = transcript_copy_override(&transcript)
@@ -193,29 +270,23 @@ async fn result(
         .map(|cue| short_time(&cue.start).len())
         .max()
         .unwrap_or(4);
-    let downloads = vec![
-        DownloadLink {
-            label: text.download_text,
-            href: href!(download_text, id: id.clone()).resolve(cx),
-        },
-        DownloadLink {
-            label: text.download_srt,
-            href: href!(download_srt, id: id.clone()).resolve(cx),
-        },
-    ];
     Ok(view! {
         <div
             class="result transcript-result"
             data-result="transcript"
-            data-job-id=(id.to_string())
+            data-job-id=(id.as_str())
             data-copy-text=(copy_override)
         >
             result_controls::result_header(
                 locale: locale,
                 name: transcript.name.clone(),
                 copy: Some(CopyAll::Transcript),
+                example: example.then_some(studio::Tool::Audio),
                 downloads: downloads
             )
+            if !transcript.cues.is_empty() {
+                studio::player(locale: locale, example: example)
+            }
             <div class="result-toolbar">
                 reading_controls(locale: locale, transcript: transcript.clone())
                 result_controls::search_toolbar(
@@ -241,16 +312,14 @@ async fn result(
                         <li
                             class="cue"
                             data-cue=(number.to_string())
+                            data-start=(cue.start.replace(',', "."))
                             id=(format!("transcript-{id}-cue-{number}"))
                         >
-                            <p class="cue-time">
-                                <span class="cue-number visually-hidden">
-                                    (number.to_string())
-                                </span>
-                                <bdi dir="ltr" data-cue-time=(true)>
-                                    (short_time(&cue.start))
-                                </bdi>
-                            </p>
+                            cue_time(
+                                locale: locale,
+                                number: number,
+                                start: cue.start.clone()
+                            )
                             <p
                                 class="cue-text"
                                 dir="auto"
@@ -272,8 +341,32 @@ async fn result(
                     }
                 </ol>
             }
-            crate::workspace::privacy_note(text: locale.privacy_note())
+            if !example {
+                crate::workspace::privacy_note(text: locale.privacy_note())
+            }
         </div>
+    })
+}
+
+#[component]
+async fn cue_time(cx: &Cx, locale: Locale, number: usize, start: String) -> Result<impl View> {
+    Ok(view! {
+        <p class="cue-time">
+            <button
+                class="cue-seek"
+                type="button"
+                hidden=(true)
+                aria-label=(format!(
+                    "{} {}",
+                    locale.text().desk.play_from,
+                    short_time(&start),
+                ))
+            >
+                icon(data: icons::PLAY, size: 14)
+            </button>
+            <span class="cue-number visually-hidden">(number.to_string())</span>
+            <bdi dir="ltr" data-cue-time=(true)>(short_time(&start))</bdi>
+        </p>
     })
 }
 
@@ -316,7 +409,7 @@ async fn reading_controls(
 
 /// A cue's start time as a reader expects it, from the SRT form `HH:MM:SS,mmm`: `0:03`,
 /// `12:45` or `1:02:03`. The rows, the cue picker and search show this; the precise time stays in
-/// the SRT file.
+/// the SRT file. Playback uses a separate, non-visible media timestamp.
 fn short_time(srt: &str) -> String {
     let clock = srt.split_once(',').map_or(srt, |(clock, _)| clock);
     let mut parts = clock

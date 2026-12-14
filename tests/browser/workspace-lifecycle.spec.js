@@ -111,14 +111,15 @@ for (const tool of ['transcribe', 'ocr']) {
     const inputNote = page.locator('[data-workspace] > .privacy-note');
     const resultNote = page.locator('.workspace-result .privacy-note');
     const file = await uploadFixture(tool);
-    // Before a file is chosen the drop zone is the whole input; a file makes it one bar with the
-    // filled run button at its end.
+    // Choosing a file keeps the same footprint until the reader opens.
+    await page.evaluate(() => document.fonts.ready);
+    const initialBox = await form.boundingBox();
     await expect(submit).toBeHidden();
     await input.setInputFiles(file);
     await expect(inputNote).toBeVisible();
     await expect(submit).toBeVisible();
     await expect(submit).toHaveClass(/\bprimary\b/);
-    expect(await form.evaluate(node => node.getBoundingClientRect().height)).toBeLessThan(120);
+    expect(await form.boundingBox()).toEqual(initialBox);
     await submit.click();
     await expect(page.locator('[data-workspace]')).toHaveAttribute('data-phase', 'completed');
     // Result first: one bar holding the file and a secondary run button, which keeps its focus.
@@ -187,7 +188,10 @@ for (const tool of ['transcribe', 'ocr']) {
 test('diacritization notes replaced diacritics only when the text has some and keeps one privacy line', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await locale(page, 'diacritize', 'en');
-  await expect(page.locator('.result-placeholder')).toHaveText('The diacritized text appears here.');
+  const example = page.locator('.sample-card');
+  await expect(example).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const before = await example.boundingBox();
   // The note that existing diacritics are replaced shows by the count only while there are some.
   const note = page.locator('#text-marks');
   await expect(note).toBeHidden();
@@ -200,15 +204,13 @@ test('diacritization notes replaced diacritics only when the text has some and k
   await page.locator('#source-text').fill('اللغة العربية');
   await expect(note).toBeHidden();
   await expect(page.locator('#source-text')).not.toHaveAttribute('aria-describedby', /\btext-marks\b/);
-  // The placeholder sits where the text will appear, level with the input's text.
-  expect(Math.abs(await page.locator('.result-placeholder').evaluate(node => node.getBoundingClientRect().top)
-    - await page.locator('#source-text').evaluate(node => node.getBoundingClientRect().top))).toBeLessThanOrEqual(1);
+  expect(await example.boundingBox()).toEqual(before);
   await expect(page.locator('.privacy-note')).toHaveCount(1);
   await expect(page.locator('[data-workspace] > .privacy-note')).toBeVisible();
   await page.locator('#source-text').fill('اللغة العربية جميلة');
   await page.getByRole('button', { name: 'Diacritize text', exact: true }).click();
   await expect(page.locator('.workspace-result .result')).toBeVisible();
-  await expect(page.locator('.result-placeholder')).toBeHidden();
+  await expect(example).toBeHidden();
   // Input and output share one container, so its one privacy line stays under it.
   await expect(page.locator('.privacy-note')).toHaveCount(1);
   await expect(page.locator('[data-workspace] > .privacy-note')).toBeVisible();

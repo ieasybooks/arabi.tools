@@ -60,16 +60,26 @@ pub async fn result_header(
     cx: &Cx,
     locale: Locale,
     name: String,
+    example: Option<crate::studio::Tool>,
     copy: Option<CopyAll>,
     downloads: Vec<DownloadLink>,
 ) -> Result<impl View> {
     Ok(view! {
         <div class="result-heading">
-            <p class="result-name">
-                icon(data: icons::DOCUMENT, size: 20)
-                <span dir="auto">(name)</span>
-            </p>
-            result_actions(locale: locale, copy: copy, downloads: downloads)
+            if let Some(tool) = example {
+                crate::studio::example_heading(locale: locale, tool: tool)
+            } else {
+                <p class="result-name">
+                    icon(data: icons::DOCUMENT, size: 20)
+                    <span dir="auto">(name)</span>
+                </p>
+            }
+            result_actions(
+                locale: locale,
+                copy: copy,
+                downloads: downloads,
+                inline: example.is_some()
+            )
         </div>
     })
 }
@@ -85,58 +95,39 @@ pub async fn result_actions(
     locale: Locale,
     copy: Option<CopyAll>,
     mut downloads: Vec<DownloadLink>,
+    #[default] inline: bool,
 ) -> Result<impl View> {
     let text = &locale.text().review;
-    let ocr = &locale.text().ocr.review;
     let download_class = "button ghost compact";
     let single = (downloads.len() == 1).then(|| downloads.remove(0));
     Ok(view! {
         <div class="result-actions">
-            if let Some(copy) = copy {
-                match copy {
-                    CopyAll::Transcript => {
-                        <button
-                            type="button"
-                            class="button ghost compact"
-                            data-copy-all=(true)
-                        >
-                            icon(data: icons::COPY, size: 16)
-                            <span>(text.copy_all)</span>
-                        </button>
-                    }
-                    CopyAll::Ocr => {
-                        menu(
-                            class: "copy-menu",
-                            button: "button ghost compact",
-                            label: view! {
-                                icon(data: icons::COPY, size: 16)
-                                <span>(text.copy)</span>
-                            },
-                            <li>
-                                <button type="button" data-ocr-copy-all="">
-                                    (text.copy_all)
-                                </button>
-                            </li>
-                            <li>
-                                <button type="button" data-ocr-copy-page="">
-                                    (ocr.copy_page)
-                                </button>
-                            </li>
-                        )
-                    }
-                    CopyAll::Field(field) => {
-                        <button
-                            type="button"
-                            class="button ghost compact"
-                            data-copy=(field)
-                        >
-                            icon(data: icons::COPY, size: 16)
-                            <span>(text.copy_all)</span>
-                        </button>
-                    }
+            copy_action(locale: locale, copy: copy)
+            if inline && single.is_none() {
+                for (index, link) in downloads.iter().enumerate() {
+                    <a
+                        class=(if index == 0 {
+                            "button primary compact"
+                        } else {
+                            download_class
+                        })
+                        href=(link.href.as_str())
+                        download=(true)
+                        aria-label=(link.label)
+                        title=(link.label)
+                    >
+                        icon(data: icons::DOWNLOAD, size: 16)
+                        <span>
+                            (link
+                                .href
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or_default()
+                                .to_ascii_uppercase())
+                        </span>
+                    </a>
                 }
-            }
-            if let Some(link) = single {
+            } else if let Some(link) = single {
                 <a
                     class=(download_class)
                     href=(link.href.as_str())
@@ -281,5 +272,57 @@ pub async fn copy_feedback(cx: &Cx, locale: Locale) -> Result<impl View> {
             data-copy-label=(text.copy_label)
             data-copy-close=(text.copy_close)
         ></div>
+    })
+}
+
+#[component]
+async fn copy_action(cx: &Cx, locale: Locale, copy: Option<CopyAll>) -> Result<impl View> {
+    let text = &locale.text().review;
+    let ocr = &locale.text().ocr.review;
+    Ok(view! {
+        if let Some(copy) = copy {
+            match copy {
+                CopyAll::Transcript => {
+                    <button
+                        type="button"
+                        class="button ghost compact"
+                        data-copy-all=(true)
+                    >
+                        icon(data: icons::COPY, size: 16)
+                        <span>(text.copy_all)</span>
+                    </button>
+                }
+                CopyAll::Ocr => {
+                    menu(
+                        class: "copy-menu",
+                        button: "button ghost compact",
+                        label: view! {
+                            icon(data: icons::COPY, size: 16)
+                            <span>(text.copy)</span>
+                        },
+                        <li>
+                            <button type="button" data-ocr-copy-all="">
+                                (text.copy_all)
+                            </button>
+                        </li>
+                        <li>
+                            <button type="button" data-ocr-copy-page="">
+                                (ocr.copy_page)
+                            </button>
+                        </li>
+                    )
+                }
+                CopyAll::Field(field) => {
+                    <button
+                        type="button"
+                        class="button ghost compact"
+                        data-copy=(field)
+                    >
+                        icon(data: icons::COPY, size: 16)
+                        <span>(text.copy_all)</span>
+                    </button>
+                }
+            }
+        }
     })
 }

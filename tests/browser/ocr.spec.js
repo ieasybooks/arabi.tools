@@ -17,8 +17,8 @@ function pdf(pages) {
 
 const text = "مرحبا بالعالم\nهذا نص من صفحة كتاب.";
 for (const locale of [
-  { code: "ar", dir: "rtl", name: "استخراج النص من الصور", waraqa: "ورقة", file: "ملف PDF أو صورة", submit: "ابدأ استخراج النص", done: "اكتمل استخراج النص.", downloads: ["تنزيل النص (TXT)", "تنزيل مستند Word (DOCX)", "تنزيل بيانات الصفحات (JSON)"], invalid: "الملف \u2068bad.gif\u2069 ليس بصيغة PDF أو JPG أو PNG.", unreadable: "لم نتمكن من قراءة الملف.", pageCap: "الملف يتجاوز الحد الأقصى البالغ 1000 صفحة.", waraqaCap: "الملف يتجاوز الحد الأقصى البالغ 25 صفحة.", waraqaHint: "25 صفحة", drivePrivacy: "نرسل الصفحات إلى Google Drive", waraqaPrivacy: "بنموذج ورقة", unavailable: "أداة استخراج النص غير متاحة مؤقتًا." },
-  { code: "en", dir: "ltr", name: "Text recognition (OCR)", waraqa: "Waraqa", file: "PDF or image file", submit: "Extract text", done: "Text recognition complete.", downloads: ["Download text (.txt)", "Download Word document (.docx)", "Download pages (.json)"], invalid: "\u2068bad.gif\u2069 is not a PDF, JPG or PNG file.", unreadable: "We could not read this file.", pageCap: "The file exceeds the 1000-page limit.", waraqaCap: "The file exceeds the 25-page limit.", waraqaHint: "25 pages", drivePrivacy: "Pages are sent to Google Drive", waraqaPrivacy: "with Waraqa", unavailable: "Text recognition is temporarily unavailable." },
+  { code: "ar", dir: "rtl", name: "من الصورة إلى النص", waraqa: "ورقة", file: "ملف PDF أو صورة", submit: "ابدأ استخراج النص", done: "اكتمل استخراج النص.", downloads: ["تنزيل النص (TXT)", "تنزيل مستند Word (DOCX)", "تنزيل بيانات الصفحات (JSON)"], invalid: "الملف \u2068bad.gif\u2069 ليس بصيغة PDF أو JPG أو PNG.", unreadable: "لم نتمكن من قراءة الملف.", pageCap: "الملف يتجاوز الحد الأقصى البالغ 1000 صفحة.", waraqaCap: "الملف يتجاوز الحد الأقصى البالغ 25 صفحة.", waraqaHint: "25 صفحة", drivePrivacy: "نرسل الصفحات إلى Google Drive", waraqaPrivacy: "بنموذج ورقة", unavailable: "أداة استخراج النص غير متاحة مؤقتًا." },
+  { code: "en", dir: "ltr", name: "Text from images", waraqa: "Waraqa", file: "PDF or image file", submit: "Extract text", done: "Text recognition complete.", downloads: ["Download text (.txt)", "Download Word document (.docx)", "Download pages (.json)"], invalid: "\u2068bad.gif\u2069 is not a PDF, JPG or PNG file.", unreadable: "We could not read this file.", pageCap: "The file exceeds the 1000-page limit.", waraqaCap: "The file exceeds the 25-page limit.", waraqaHint: "25 pages", drivePrivacy: "Pages are sent to Google Drive", waraqaPrivacy: "with Waraqa", unavailable: "Text recognition is temporarily unavailable." },
 ]) {
   async function open(page, url = "/ocr") {
     await page.goto(url);
@@ -192,7 +192,7 @@ for (const locale of [
 
   test(`OCR unavailable in ${locale.code}, transcription still available`, async ({ page }) => {
     await open(page, "http://127.0.0.1:3205/ocr");
-    await expect(page.getByRole("status")).toContainText(locale.unavailable);
+    await expect(page.locator(".workspace-entry").getByRole("status")).toContainText(locale.unavailable);
     await expect(page.locator("#upload-form")).toHaveCount(0);
     await page.goto("http://127.0.0.1:3205/transcribe");
     await expect(page.locator("#upload-form")).toBeVisible();

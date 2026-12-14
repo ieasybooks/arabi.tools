@@ -1,0 +1,8 @@
+<svg viewBox="0 0 66 62" aria-hidden="true" class="memento"><g transform="rotate(-7 32 28)"><rect x="1" y="8" width="62" height="42" rx="4" fill="#14392d"/><rect x="1" y="6" width="62" height="41" rx="4" fill="#225c4a" stroke="#103729"/><rect x="6" y="10" width="52" height="25" rx="3" fill="#fff4d6" stroke="#18382b"/>
+ <path d="M6 20H58" stroke="#c66039" stroke-width="2"/><path d="M6 24H58" stroke="#ecbc54" stroke-width="4"/><path d="M6 29H58" stroke="#2e6c54" stroke-width="5"/>
+ <rect x="13" y="19" width="38" height="13" rx="6.5" fill="#122a22" stroke="#f7eccc"/>
+ <g id="spools" fill="#28352c" stroke="#f8efd8" stroke-width="3.7" stroke-dasharray="3.65 .8"><circle cx="20" cy="25.5" r="4.3"/><circle cx="44" cy="25.5" r="4.3"/></g>
+ <rect x="27" y="23" width="10" height="5" rx="1" fill="#848869"/>
+ <path d="M13 47 16 38H48L51 47Z" stroke="#0f392b" fill="#143d35"/>
+ <path d="M12 14H33M41 14H51" stroke="#715e3e" stroke-width="1.4"/>
+ <g fill="#ebe2c5"><circle cx="21" cy="43" r="1.75"/><circle cx="43" cy="43" r="1.75"/></g></g></svg>

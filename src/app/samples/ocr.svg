@@ -1,0 +1,90 @@
+<svg class="scene" id="reader" viewBox="0 0 520 252" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+ <linearGradient id="agedGold" x1="0%" y1="18%" x2="88%" y2="76%">
+ <stop stop-color="#825525"/><stop offset=".1" stop-color="#cf9b50"/><stop offset=".21" stop-color="#ffe5a4"/><stop offset=".35" stop-color="#b6823e"/><stop offset=".46" stop-color="#fada8a"/><stop offset=".62" stop-color="#936027"/><stop offset=".82" stop-color="#f0c577"/><stop offset="1" stop-color="#96632b"/>
+ </linearGradient>
+ <linearGradient id="band" x2="0" y2="1">
+ <stop stop-color="#805221"/><stop offset=".1" stop-color="#d8a65a"/><stop offset=".27" stop-color="#ffe6a7"/><stop offset=".53" stop-color="#c69141"/><stop offset=".89" stop-color="#865726"/><stop offset="1" stop-color="#c99147"/></linearGradient>
+ <linearGradient id="wood" x2="0" y2="1">
+ <stop stop-color="#0c281f"/><stop offset=".14" stop-color="#245544"/><stop offset=".28" stop-color="#407769"/><stop offset=".44" stop-color="#1a5244"/><stop offset=".77" stop-color="#10392e"/><stop offset="1" stop-color="#081f19"/></linearGradient>
+ <linearGradient id="stock" x1=".1" y1=".3" x2="1" y2=".9">
+ <stop stop-color="#fffaf0"/><stop offset=".64" stop-color="#fff9e9"/><stop offset="1" stop-color="#eee3ca"/></linearGradient>
+ <pattern id="cloth" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 2H4" stroke="#fffbe3" opacity=".095" stroke-width="1"/><path d="M2 0V4" stroke="#11211b" opacity=".14" stroke-width="1"/></pattern>
+ <pattern id="fibers" patternUnits="userSpaceOnUse" width="29" height="26">
+ <path d="M5 9h1m7 7 2 1M25 4h.5M8 1h2M19 22l-1 .8M2 24l3-.5M21 10v.3M18 6l1-1m8 13h1" stroke="#af8457" opacity=".25" stroke-width=".7"/>
+ </pattern>
+ <g id="bloom" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round">
+ <path d="M0-13 4-9H9V-4L13 0 9 4V9H4L0 13-4 9H-9V4L-13 0-9-4V-9H-4Z"/>
+ <path d="M0-9 4-4 9 0 4 4 0 9-4 4-9 0-4-4Z"/><path d="M0-5 2-2 5 0 2 2 0 5-2 2-5 0-2-2Z" fill="currentColor"/></g>
+ <g id="borderLeaf" fill="none" stroke="currentColor" stroke-width=".9" stroke-linejoin="round">
+ <path d="M0 36V0H36M4 26v-8Q18 18 18 4h8M4 4Q14 4 11 11Q4 14 4 4Z"/>
+ <path fill="currentColor" d="m4 22-2.5 4 2.5 4 2.5-4ZM22 4l4-2.5L30 4l-4 2.5Z"/>
+ </g>
+</defs>
+ <defs>
+ <linearGradient id="glassTint" x1=".25" y1=".1" x2=".72" y2=".93">
+  <stop stop-color="#a2cbbb" stop-opacity=".24"/><stop offset=".5" stop-color="#e4f7ff" stop-opacity=".02"/><stop offset="1" stop-color="#5b9c90" stop-opacity=".19"/>
+ </linearGradient>
+ <linearGradient id="spineColor"><stop stop-color="#0d2d24"/><stop offset=".25" stop-color="#437869"/><stop offset=".6" stop-color="#215043"/><stop offset=".88" stop-color="#082d22"/><stop offset="1" stop-color="#306655"/></linearGradient>
+ <clipPath id="circleClip"><circle r="53.8"/></clipPath>
+ <g id="handle" stroke="#5c421f" stroke-width="1">
+  <path d="M59-6H95V6H59Z" fill="url(#band)"/><rect x="64" y="-9" width="10" height="18" rx="2" fill="url(#band)"/>
+  <path d="M83-10Q104-9 118-12T176-13Q198-12 198 0T176 13Q153 14 118 12T83 10Z" fill="url(#wood)" stroke="#102d25"/>
+  <path d="M98-6Q163-13 178-8" stroke="#9bb8a0" opacity=".42" stroke-width="1.4" fill="none"/>
+  <g fill="url(#band)"><rect x="80" y="-12" width="15" height="24" rx="3"/><rect x="87" y="-13" width="3" height="26" rx="1"/><rect x="100" y="-11" width="3" height="22" rx="1"/>
+  <rect x="174" y="-13.5" width="3" height="27" rx="1"/><rect x="182" y="-13" width="8" height="26" rx="2"/>
+  <path d="M190-11Q200-12 200 0T190 11Z"/></g>
+ </g>
+ <g id="brassRim" stroke="#6f4925">
+  <circle r="60" cy="2" fill="none" stroke="#724522" stroke-width="7"/>
+  <circle r="58.9" fill="none" stroke="url(#agedGold)" stroke-width="9"/>
+  <circle r="62.7" fill="none" stroke="#68461b" stroke-width=".8"/>
+  <circle r="61.7" fill="none" stroke="#f5e3ac" stroke-opacity=".86" stroke-width="1.2"/>
+  <circle r="56.8" fill="none" stroke="#80531f" stroke-width="1"/>
+  <circle r="54.3" fill="url(#glassTint)" stroke="#59401f" stroke-width="1"/>
+  <path d="M-47-11A48 48 0 0 1-12-46" stroke="#fff" stroke-linecap="round" stroke-width="5" opacity=".81" fill="none"/>
+  <path d="M-50-4A50 50 0 0 1-13-48M33 35A48 48 0 0 0 46 14" fill="none" stroke-width="2" stroke="#fbffff" opacity=".87"/>
+ </g>
+ </defs>
+ <g transform="translate(0 13) rotate(7 280 165)">
+  <g class="deskShadow">
+   <rect x="126" y="11" width="337" height="347" rx="8" fill="#143b2e"/>
+   <rect x="126" y="6" width="336" height="342" rx="7" fill="#205647" stroke="#143e31" stroke-width="2"/>
+   <rect x="127" y="8" width="334" height="340" rx="7" fill="url(#cloth)"/>
+   <rect x="137" y="17" width="314" height="321" rx="2" fill="none" stroke="#c7a05a" stroke-width="1.7"/>
+   <rect x="142" y="22" width="304" height="311" fill="none" stroke="#ddbd73" stroke-width=".7"/>
+   <g color="#e7bd70"><g><use href="#borderLeaf" transform="translate(142 22)"/><use href="#borderLeaf" transform="translate(446 22) scale(-1 1)"/><use href="#borderLeaf" transform="translate(142 333) scale(1 -1)"/><use href="#borderLeaf" transform="translate(446 333) scale(-1)"/></g><use href="#bloom" transform="translate(424 45) scale(.75)"/></g>
+   <rect x="154" y="6" width="21" height="320" fill="url(#spineColor)"/>
+  </g>
+ </g>
+ <g transform="rotate(-5 260 126)">
+  <g class="paperShadow">
+   <path d="M92 27H433V324H92z" stroke="#bbaa86" fill="#efe0c1"/>
+   <path d="M94 25H434V320H94z" stroke="#d4c8ae" fill="#fff7e4"/>
+   <path d="M97 22H435V320H97z" stroke="#c4b496" fill="#f6f0de"/>
+   <path d="M100 20H437V320H100z" fill="url(#stock)" stroke="#d9d0bc"/>
+  </g>
+  <g id="leaf">
+   <path d="M100 20H437V320H100Z" fill="url(#stock)"/>
+   <path d="M100 20H437V320H100Z" fill="url(#fibers)"/>
+   <path d="M111 290V31H426V290" fill="none" stroke="#c0a264" stroke-width=".85"/>
+   <path d="M115 288V35H422V288" fill="none" stroke="#decda7" stroke-width=".65"/>
+   <g color="#b69857"><g><use href="#borderLeaf" transform="translate(111 31)"/><use href="#borderLeaf" transform="translate(426 31) scale(-1 1)"/><use href="#borderLeaf" transform="translate(111 280) scale(1 -1)"/><use href="#borderLeaf" transform="translate(426 280) scale(-1)"/></g></g>
+   <g class="bookmark"><path d="M136 20h19v57l-9.5-8-9.5 8Z" fill="#897b68" opacity=".18" transform="translate(2 2)"/>
+    <path d="M136 20h19v56l-9.5-8-9.5 8Z" fill="#9b402c"/><path d="M136 20h19v56l-9.5-8-9.5 8Z" fill="url(#cloth)"/>
+    <path d="M138 20v51l7.5-6 7.5 6V20" fill="none" stroke="#e7ad71" stroke-width=".8"/><use href="#bloom" color="#f1cf8d" transform="translate(145 50) scale(.47)"/>
+   </g>
+   <text lang="ar" direction="rtl" text-anchor="middle" font-size="25" font-family="Ruqaa" x="249" y="61" fill="#214839">حلقة الفجر</text>
+   <path d="M163 70H236M262 70H378" stroke="#b99853" stroke-width=".9"/>
+   <use href="#bloom" transform="translate(249 70) scale(.64)" color="#996b36"/>
+   <rect id="pageWord" width="0" height="19" rx="2.5" fill="#f9dfa0"/>
+   <g fill="#262e23" font-family="Naskh" font-size="15"><text lang="ar" direction="rtl" x="409" y="96" class="printLine" data-line="0" xml:space="preserve"><tspan id="word0-0" data-num="0">بعد</tspan> <tspan id="word0-1" data-num="1">صلاة</tspan> <tspan id="word0-2" data-num="2">الفجر،</tspan> <tspan id="word0-3" data-num="3">كنت</tspan> <tspan id="word0-4" data-num="4">أجلس</tspan> <tspan id="word0-5" data-num="5">بجوار</tspan> <tspan id="word0-6" data-num="6">أبي</tspan> <tspan id="word0-7" data-num="7">في</tspan> <tspan id="word0-8" data-num="8">حلقة</tspan> <tspan id="word0-9" data-num="9">القرآن.</tspan></text><text lang="ar" direction="rtl" x="409" y="118" class="printLine" data-line="1" xml:space="preserve"><tspan id="word1-0" data-num="0">يفتح</tspan> <tspan id="word1-1" data-num="1">المصحف،</tspan> <tspan id="word1-2" data-num="2">ويضع</tspan> <tspan id="word1-3" data-num="3">إصبعه</tspan> <tspan id="word1-4" data-num="4">تحت</tspan> <tspan id="word1-5" data-num="5">كل</tspan> <tspan id="word1-6" data-num="6">كلمة</tspan> <tspan id="word1-7" data-num="7">أقرؤها.</tspan></text><text lang="ar" direction="rtl" x="409" y="140" class="printLine" data-line="2" xml:space="preserve"><tspan id="word2-0" data-num="0">ومع</tspan> <tspan id="word2-1" data-num="1">مرور</tspan> <tspan id="word2-2" data-num="2">السنين،</tspan> <tspan id="word2-3" data-num="3">لم</tspan> <tspan id="word2-4" data-num="4">يعد</tspan> <tspan id="word2-5" data-num="5">أبي</tspan> <tspan id="word2-6" data-num="6">يرى</tspan> <tspan id="word2-7" data-num="7">الحروف</tspan> <tspan id="word2-8" data-num="8">بوضوح.</tspan></text><text lang="ar" direction="rtl" x="409" y="162" class="printLine" data-line="3" xml:space="preserve"><tspan id="word3-0" data-num="0">واليوم،</tspan> <tspan id="word3-1" data-num="1">نجلس</tspan> <tspan id="word3-2" data-num="2">في</tspan> <tspan id="word3-3" data-num="3">المكان</tspan> <tspan id="word3-4" data-num="4">نفسه.</tspan></text><text lang="ar" direction="rtl" x="409" y="184" class="printLine" data-line="4" xml:space="preserve"><tspan id="word4-0" data-num="0">يقرأ</tspan> <tspan id="word4-1" data-num="1">أبي،</tspan> <tspan id="word4-2" data-num="2">وأضع</tspan> <tspan id="word4-3" data-num="3">إصبعي</tspan> <tspan id="word4-4" data-num="4">تحت</tspan> <tspan id="word4-5" data-num="5">كل</tspan> <tspan id="word4-6" data-num="6">كلمة.</tspan></text></g>
+   <path d="M221 211H258M280 211H317" stroke="#b99853"/>
+   <use href="#bloom" transform="translate(269 211) scale(.6)" color="#a67d45"/>
+  </g>
+ </g>
+ <g id="lens" transform="translate(338 87)" pointer-events="none">
+  <g class="lensShade"><use id="grip" href="#handle" transform="rotate(141)"/><circle r="59" fill="none" stroke="#775a2b" stroke-width="8"/></g>
+  <g clip-path="url(#circleClip)"><g transform="rotate(-5) scale(2.04)"><use id="through" href="#leaf" x="-341" y="-94"/></g></g>
+  <use href="#brassRim"/>
+ </g>
+ </svg>

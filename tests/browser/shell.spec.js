@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 
 const locales = [
-  { code: "ar", direction: "rtl", skip: "انتقل إلى المحتوى الرئيسي", source: "الشيفرة المصدرية", telegram: "قناتنا على تيليجرام", telegramText: "تيليجرام", email: "البريد الإلكتروني" },
-  { code: "en", direction: "ltr", skip: "Skip to main content", source: "Source code", telegram: "Our Telegram channel", telegramText: "Telegram", email: "Email" },
+  { code: "ar", direction: "rtl", skip: "انتقل إلى المحتوى الرئيسي" },
+  { code: "en", direction: "ltr", skip: "Skip to main content" },
 ];
 
 for (const locale of locales) {
@@ -26,17 +26,15 @@ for (const locale of locales) {
         await page.keyboard.press("Tab");
         expect(await page.getByRole("main").evaluate((main) => main.contains(document.activeElement))).toBe(true);
 
-        await expect(page.getByRole("contentinfo").getByRole("link", { name: locale.source, exact: true }))
-          .toHaveAttribute("href", "https://github.com/ieasybooks/arabi.tools");
-        // The footer's plain account links keep their full accessible names.
-        const telegram = page.getByRole("contentinfo").getByRole("link", { name: locale.telegram, exact: true });
-        await expect(telegram).toHaveAttribute("href", "https://t.me/ieasybooks");
-        await expect(telegram).toHaveText(locale.telegramText);
-        // The email link is named by exactly the text it shows.
-        const email = page.getByRole("contentinfo").getByRole("link", { name: locale.email, exact: true });
-        await expect(email).toHaveAttribute("href", "mailto:easybooksdev@gmail.com");
-        await expect(email).toHaveText(locale.email);
-        await expect(email).not.toHaveAttribute("aria-label", /./);
+        const nav = page.getByRole("navigation");
+        await expect(nav.getByRole("link")).toHaveCount(3);
+        await expect(nav.locator('[aria-current="page"]')).toHaveAttribute("href", "/transcribe");
+        await expect(page.getByRole("contentinfo").locator("strong")).not.toBeEmpty();
+        await expect(page.getByRole("contentinfo").getByRole("link")).toHaveCount(0);
+        await page.locator("#guide").click();
+        await expect(page.getByRole("dialog")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.locator("#guide")).toBeFocused();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
         if (width === 320) {
           await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });

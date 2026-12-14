@@ -6,6 +6,7 @@
 
   function enhance(root) {
     const events = new AbortController();
+    const unbind = app.player(root.querySelector(".player"), app.sources.get(root.dataset.jobId));
     const cues = [...root.querySelectorAll("[data-cue]")];
     const elements = cues.map((cue) => cue.querySelector(".cue-text"));
     const texts = elements.map((element) => element.textContent);
@@ -55,6 +56,7 @@
     }
     root.dataset.transcriptReady = "true";
     return () => {
+      unbind?.();
       events.abort();
       search.dispose();
       fallback.replaceChildren();

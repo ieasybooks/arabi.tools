@@ -10,5 +10,6 @@ mod icons;
 mod meta;
 pub mod queue;
 mod result_controls;
+mod studio;
 pub mod tools;
 mod workspace;

@@ -71,7 +71,7 @@ for (const locale of [
     unavailable: "أداة التشكيل غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
   },
   {
-    code: "en", dir: "ltr", name: "Arabic diacritization", text: "Text", document: "Document",
+    code: "en", dir: "ltr", name: "Arabic diacritics", text: "Text", document: "Document",
     original: "Original text", result: "Diacritized text", submit: "Diacritize text", upload: "Diacritize document",
     file: "TXT or DOCX file", done: "Diacritization complete.", copy: "Copy all text", copied: "Text copied",
     txt: "Download text (.txt)", docx: "Download Word document (.docx)", originalFile: "Download original file",
