@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/ieasybooks/arabi.tools/compare/v0.10.0...v0.10.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* preserve job ownership and recovery across Arabic tools and update dependencies ([#37](https://github.com/ieasybooks/arabi.tools/issues/37)) ([e238bf9](https://github.com/ieasybooks/arabi.tools/commit/e238bf910b7363178b7515628bd6c9546058a066)), closes [#33](https://github.com/ieasybooks/arabi.tools/issues/33)
+
 ## [0.10.0](https://github.com/ieasybooks/arabi.tools/compare/v0.9.0...v0.10.0) (2026-12-12)
 
 
