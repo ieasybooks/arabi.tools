@@ -209,13 +209,14 @@
       if (app.isTerminal(phase)) {
         if (phase === 'completed' && !result) return; // Keep the recovery path if rendering is incomplete.
         rememberActive(null);
-        if (phase === 'missing') clearRecovery();
         ended = true;
         desired = '';
         if (resultId !== jobId) release(jobId);
         sync(); // End the shard subscription without remounting the finished result.
       }
       changed(phase, update.querySelector('.status')?.textContent || '', result, update);
+      // Let the form move focus off the recovery link before hiding it.
+      if (phase === 'missing') clearRecovery();
       if (hold) hold();
     };
     const mutations = new MutationObserver(read);

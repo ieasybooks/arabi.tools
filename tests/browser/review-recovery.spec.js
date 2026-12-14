@@ -117,7 +117,17 @@ for (const tool of ['transcribe', 'ocr']) {
       let release;
       const held = new Promise(resolve => { release = resolve; });
       const recoveryPath = `**/${tool}/jobs/*/recover`;
-      await page.route(recoveryPath, async route => { await held; await route.continue(); });
+      await page.route(recoveryPath, async route => {
+        await held;
+        if (link === '.workspace-recovery') {
+          // Revoke the reservation but lose the response. The live observer
+          // must restore focus before the recovery link disappears.
+          await route.fetch();
+          await route.abort();
+        } else {
+          await route.continue();
+        }
+      });
       try {
         await input.setInputFiles({ ...file, name: `replacement-${file.name}` });
         await submit.click();
