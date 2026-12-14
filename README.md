@@ -2,7 +2,9 @@
 
 Free Arabic language tools on the web at [arabi.tools](https://arabi.tools): audio transcription, PDF/image text recognition, and text/TXT/DOCX diacritization with Shakkelha and CATT, with Arabic and English interfaces. A project of the nonprofit [iEasyBooks](https://ieasybooks.com) initiative.
 
-Each tool keeps your input in place while it works. Search and copy transcripts or recognized pages, compare OCR text with the original PDF/image in your browser, and review diacritized text beside its source. Results stay read-only and retain their existing downloads. The job link lets you reopen a result; OCR previews need the original file selected again after a reload.
+The homepage opens the transcription tool. Each tool has a [worked example](src/app/samples/README.md) you can open without uploading anything. You can also load its input and run it yourself.
+
+Play and search a transcript, compare recognized text with the original PDF or image, or review diacritized text beside its source. Results stay read-only and can be reopened with the job link. Audio playback uses the file in the current tab. After a reload the transcript remains available without playback, and OCR previews need the original file selected again.
 
 ## Run locally
 
@@ -14,7 +16,7 @@ For OCR, set `DRIVE_SERVICE_ACCOUNTS` to a JSON array of service-account keys wi
 
 For diacritization and local Waraqa OCR, provision the pinned models and ONNX Runtime 1.32.0 before starting the site, then set `TASHKEEL_MODEL_CACHE`, `WARAQA_MODEL_CACHE`, and `ORT_DYLIB_PATH`. The container includes all local models and the shared runtime; local setup and real-model test commands are in [deployment](docs/deploy.md#local-onnx-runtime-and-models). Missing or invalid files leave only the affected tool or OCR engine temporarily unavailable while other configured tools keep working. Inference uses the `tashkeel` 0.1.1 and `waraqa` 0.1.0 Rust libraries on the CPU; submitting a job never downloads models.
 
-Gilroy, Noto Naskh Arabic UI, Thmanyah Serif Display and Kitab are [bundled locally](src/app/fonts/README.md), so asset bundling needs no font downloads.
+IBM Plex Sans Arabic, Noto Naskh Arabic UI, FajrReading and Aref Ruqaa are [bundled locally](src/app/fonts/README.md), so asset bundling needs no font downloads.
 
 Run the checks listed in [AGENTS.md](AGENTS.md#verification) before sending changes; [tests/README.md](tests/README.md) describes the integration tests.
 

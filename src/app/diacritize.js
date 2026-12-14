@@ -13,6 +13,8 @@
     const unavailable = new Set(models.filter(input => input.disabled));
     const count = form.querySelector('#text-count');
     const marks = form.querySelector('#text-marks');
+    const insert = form.querySelector('[data-insert]');
+    const clear = form.querySelector('[data-clear]');
     const error = form.querySelector('.error');
     const back = form.querySelector('.return-to-job');
     const progress = form.querySelector('.upload-progress');
@@ -54,6 +56,7 @@
       state = { ...state, phase };
       root.dataset.phase = phase;
       source.readOnly = locked();
+      insert.disabled = clear.disabled = locked();
       for (const input of [...models, ...modes, file]) input.disabled = locked() || unavailable.has(input);
       for (const button of buttons) button.setAttribute('aria-disabled', String(locked()));
       updateFile();
@@ -78,12 +81,14 @@
     };
     function updateCount() {
       const length = Array.from(source.value).length;
+      insert.hidden = length > 0;
       const [before, rest = ''] = form.dataset.count.split('{count}');
       const [between, after = ''] = rest.split('{max}');
       count.replaceChildren(before, number(length), between, number(form.dataset.maxCharacters), after);
       count.setAttribute('aria-label', form.dataset.count.replace('{count}', length).replace('{max}', form.dataset.maxCharacters));
       // Diacritics already in the text are replaced, so the note shows only while there are some.
       marks.hidden = !/[\u064b-\u0652]/u.test(source.value);
+      clear.hidden = !length || !marks.hidden;
       source.setAttribute('aria-describedby', `text-limit text-count${marks.hidden ? '' : ' text-marks'} diacritize-error`);
       const invalid = length > Number(form.dataset.maxCharacters);
       source.setAttribute('aria-invalid', String(invalid));
@@ -199,6 +204,14 @@
       observer.markPrevious(result =>
         result.mode === form.elements.input_mode.value && result.modelValue === form.elements.model.value &&
         (result.mode === 'text' ? result.source === source.value : app.sources.get(result.jobId) === file.files[0]));
+    }
+    for (const button of [insert, clear]) {
+      button.addEventListener('click', () => {
+        if (locked()) return;
+        source.value = button.dataset.insert || '';
+        source.dispatchEvent(new Event('input', { bubbles: true }));
+        source.focus({ preventScroll: true });
+      }, { signal: lifetime.signal });
     }
     source.addEventListener('input', () => { updateCount(); updatePrevious(); }, { signal: lifetime.signal });
     for (const input of modes) input.addEventListener('change', () => { showMode(); rememberChoice(); updatePrevious(); }, { signal: lifetime.signal });

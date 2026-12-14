@@ -15,7 +15,8 @@
     catch { /* The server's recovery link still works if history is unavailable. */ }
   };
   const activeJob = history.state?.arabiJob;
-  if (activeJob?.startsWith(`${location.pathname.split('/jobs/')[0]}/jobs/`) && activeJob !== location.pathname
+  const toolPath = location.pathname === '/' ? '/transcribe' : location.pathname.split('/jobs/')[0];
+  if (activeJob?.startsWith(`${toolPath}/jobs/`) && activeJob !== location.pathname
       && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
     location.replace(activeJob);
   }
@@ -40,7 +41,7 @@
     const localInput = document.querySelector('#source-text')?.value
       || [...document.querySelectorAll('input[type=file]')].some(input => input.files.length)
       || app.sources.size
-      || document.querySelector('[data-result="ocr"][data-source-attached]');
+      || document.querySelector('[data-result="ocr"][data-source-attached]:not([data-sample-page])');
     if (localInput && !window.confirm(form.dataset.reloadMessage)) event.preventDefault();
   });
   const extensionOf = name => {
@@ -81,6 +82,32 @@
       button.disabled = !file;
       form.querySelector('.dropzone').dataset.selected = String(Boolean(file));
     };
+    // A sample becomes a normal file selection. Ignore late downloads if the user
+    // has picked their own file, switched modes or submitted another request.
+    const sample = form.querySelector('.try-file');
+    let revision = 0;
+    sample?.addEventListener('click', async () => {
+      if (locked()) return;
+      const current = ++revision;
+      sample.disabled = true;
+      try {
+        const response = await fetch(sample.dataset.example, { signal });
+        if (!response.ok) throw new Error();
+        const blob = await response.blob();
+        if (current !== revision || locked() || sample.closest('[hidden]')) return;
+        const file = new File([blob], 'fajr.' + sample.dataset.example.split('.').pop(), { type: blob.type });
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        button.focus({ preventScroll: true });
+      } catch {
+        if (!signal.aborted && current === revision && !locked()) changed(sample.dataset.failed);
+      } finally {
+        sample.disabled = false;
+      }
+    }, { signal });
+    form.addEventListener('change', () => { revision++; }, { signal });
     input.addEventListener('change', () => {
       if (locked()) return;
       const problem = input.files.length ? app.fileProblem(form) : null;

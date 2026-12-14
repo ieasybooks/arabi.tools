@@ -341,7 +341,19 @@
     on(document, 'arabi:source', (event) => {
       if (event.detail?.jobId === root.dataset.jobId) void attach(app.sources?.get(root.dataset.jobId), false);
     });
-    void attach(app.sources?.get(root.dataset.jobId), false);
+    if (root.dataset.samplePage) {
+      fetch(root.dataset.samplePage, { signal: events.signal })
+        .then(response => {
+          if (!response.ok) throw new Error();
+          return response.blob();
+        })
+        .then(blob => {
+          if (!disposed && !source) void attach(new File([blob], 'fajr.pdf', { type: 'application/pdf' }), false);
+        })
+        .catch(() => { if (!disposed && !source) void attach(null, false); });
+    } else {
+      void attach(app.sources?.get(root.dataset.jobId), false);
+    }
 
     const copy = text => app.copyText(text, { status: copyStatus, fallback });
     on(find('copy-page'), 'click', () => void copy(texts[current]));

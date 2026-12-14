@@ -1,11 +1,11 @@
 //! The site's pages. Each module under `app/` serves the URL of its module path.
 
-mod diacritize;
+pub(crate) mod diacritize;
 mod download;
 mod health;
 mod language;
-mod ocr;
-mod transcribe;
+pub(crate) mod ocr;
+pub(crate) mod transcribe;
 mod upload;
 
 use std::fmt::Write;
@@ -16,7 +16,7 @@ use topcoat::{
     asset::{Asset, AssetBundle, AssetConfig, RouterBuilderAssetExt, asset},
     context::{Cx, context},
     cookie::{CookieLayer, Key},
-    font::{Font, UnicodeRange, UnicodeRanges, font},
+    font::{Font, font},
     icon::icon,
     router::{
         Body, ForwardedHeader, HeaderName, Router, RouterBuilderDiscoverExt, Slot, StatusCode,
@@ -40,6 +40,11 @@ use crate::tools::diacritization::Diacritization;
 use crate::tools::ocr::Ocr;
 use crate::tools::transcription::Transcription;
 
+use crate::studio::{self, Tool};
+
+const STUDIO: Asset = asset!("./app/studio.css");
+const EXAMPLES: Asset = asset!("./app/examples.js");
+const ILLUSTRATIONS: Asset = asset!("./app/illustrations.js");
 const STYLES: Asset = asset!("./app/styles.css");
 
 // The logo, and the images made from it by `scripts/render-images.mjs`.
@@ -53,10 +58,7 @@ const PREVIEW_AR: Asset = asset!("./app/images/og-ar.png");
 const PREVIEW_EN: Asset = asset!("./app/images/og-en.png");
 
 /// The page background, also the browser's toolbar color.
-const THEME_COLOR: &str = "#f8f4ea";
-
-/// The site's source code.
-const SOURCE_URL: &str = "https://github.com/ieasybooks/arabi.tools";
+const THEME_COLOR: &str = "#fcfcf9";
 
 /// The initiative behind the site.
 const INITIATIVE_URL: &str = "https://ieasybooks.com";
@@ -91,75 +93,47 @@ pub fn router(
 
 not_found!();
 
-/// Fonts bundled from `app/fonts/`: Gilroy for Latin text, Noto Naskh Arabic UI for
-/// Arabic text, Thmanyah Serif Display for Arabic headings and Kitab for transcripts. Each
-/// covers only its own script, so the browser takes every character from the font that has it.
-/// The characters taken from Gilroy.
-const LATIN: UnicodeRanges = UnicodeRanges::new(&[
-    UnicodeRange::from_u32(0x0000, 0x024F),
-    UnicodeRange::from_u32(0x1E00, 0x1EFF),
-    UnicodeRange::from_u32(0x2000, 0x206F),
-    UnicodeRange::from_u32(0x20AC, 0x20AC),
-    UnicodeRange::from_u32(0x2122, 0x2122),
-    UnicodeRange::from_u32(0xFEFF, 0xFEFF),
-    UnicodeRange::from_u32(0xFFFD, 0xFFFD),
-]);
-/// The characters taken from the Arabic fonts.
-const ARABIC: UnicodeRanges = UnicodeRanges::new(&[
-    UnicodeRange::from_u32(0x0600, 0x06FF),
-    UnicodeRange::from_u32(0x0750, 0x077F),
-    UnicodeRange::from_u32(0x08A0, 0x08FF),
-    UnicodeRange::from_u32(0xFB50, 0xFDFF),
-    UnicodeRange::from_u32(0xFE70, 0xFEFF),
-]);
-const LATIN_FONT: Font = font! {
-    "Gilroy",
+const BODY_FONT: Font = font! {
+    "Plex",
     @font-face {
         font-weight: 400;
         font-display: swap;
-        src: url(asset!("./app/fonts/gilroy/Gilroy-Regular.woff2")) format("woff2");
-        unicode-range: LATIN;
+        src: url(asset!("./app/fonts/plex/400.woff2")) format("woff2");
     }
     @font-face {
         font-weight: 500;
         font-display: swap;
-        src: url(asset!("./app/fonts/gilroy/Gilroy-Medium.woff2")) format("woff2");
-        unicode-range: LATIN;
+        src: url(asset!("./app/fonts/plex/500.woff2")) format("woff2");
     }
     @font-face {
-        font-weight: 700;
+        font-weight: 600;
         font-display: swap;
-        src: url(asset!("./app/fonts/gilroy/Gilroy-Bold.woff2")) format("woff2");
-        unicode-range: LATIN;
+        src: url(asset!("./app/fonts/plex/600.woff2")) format("woff2");
     }
 };
-const ARABIC_FONT: Font = font! {
-    "Noto Naskh Arabic UI",
+const READING_FONT: Font = font! {
+    "Naskh",
     @font-face {
         font-weight: 400 700;
         font-display: swap;
         src: url(asset!("./app/fonts/noto-naskh-arabic-ui/NotoNaskhArabicUI.woff2")
         ) format("woff2");
-        unicode-range: ARABIC;
     }
 };
-const ARABIC_DISPLAY_FONT: Font = font! {
-    "Thmanyah Serif Display",
-    @font-face {
-        font-weight: 500;
-        font-display: swap;
-        src: url(asset!("./app/fonts/thmanyah/ThmanyahSerifDisplay-Medium.woff2")
-        ) format("woff2");
-        unicode-range: ARABIC;
-    }
-};
-const TRANSCRIPT_FONT: Font = font! {
-    "Kitab",
+const LETTERING_FONT: Font = font! {
+    "Ruqaa",
     @font-face {
         font-weight: 400;
         font-display: swap;
-        src: url(asset!("./app/fonts/kitab/Kitab-Regular.woff2")) format("woff2");
-        unicode-range: ARABIC;
+        src: url(asset!("./app/fonts/ruqaa/ruq.woff2")) format("woff2");
+    }
+};
+const MARKED_FONT: Font = font! {
+    "Fajr",
+    @font-face {
+        font-weight: 400;
+        font-display: swap;
+        src: url(asset!("./app/fonts/noto-naskh-arabic-ui/fajr.woff2")) format("woff2");
     }
 };
 
@@ -167,6 +141,11 @@ const TRANSCRIPT_FONT: Font = font! {
 async fn layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     let locale = Locale::of(cx);
     let text = locale.text();
+    let tool = match uri(cx).path().split('/').nth(1) {
+        Some("ocr") => Tool::Scan,
+        Some("diacritize") => Tool::Vowels,
+        _ => Tool::Audio,
+    };
     Ok(view! {
         <!DOCTYPE html>
         <html lang=(locale.code()) dir=(locale.dir())>
@@ -174,54 +153,19 @@ async fn layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 head_meta(locale: locale)
-                topcoat::font::link(font: LATIN_FONT)
-                topcoat::font::link(font: ARABIC_FONT)
-                topcoat::font::link(font: ARABIC_DISPLAY_FONT)
-                topcoat::font::link(font: TRANSCRIPT_FONT)
+                topcoat::font::link(font: BODY_FONT)
+                topcoat::font::link(font: READING_FONT)
+                topcoat::font::link(font: LETTERING_FONT)
+                topcoat::font::link(font: MARKED_FONT)
                 <link rel="stylesheet" href=(STYLES)>
+                <link rel="stylesheet" href=(STUDIO)>
+                <script src=(EXAMPLES) defer=(true)></script>
+                <script src=(ILLUSTRATIONS) defer=(true)></script>
                 topcoat::dev::script()
             </head>
-            <body>
+            <body data-tool=(tool.slug())>
                 <a class="skip-link" href="#main-content">(text.skip_to_main)</a>
-                <header class="site-header">
-                    <div class="container header-inner">
-                        <a
-                            class="brand"
-                            href=(href!(home))
-                            aria-label=(text.home_label)
-                        >
-                            <img
-                                class="brand-logo"
-                                src=(LOGO)
-                                alt=""
-                                width="40"
-                                height="40"
-                            >
-                            <span class="brand-name">(text.site_name)</span>
-                        </a>
-                        <form
-                            class="language-switch"
-                            data-reload-message=(text.workspace.language_reload)
-                            method="post"
-                            action=(href!(language::switch))
-                        >
-                            <input type="hidden" name="back" value=(uri(cx).path())>
-                            for other in Locale::ALL {
-                                if other != locale {
-                                    <button
-                                        type="submit"
-                                        name="lang"
-                                        value=(other.code())
-                                        lang=(other.code())
-                                    >
-                                        icon(data: icons::TRANSLATE, size: 16)
-                                        <span>(other.text().name)</span>
-                                    </button>
-                                }
-                            }
-                        </form>
-                    </div>
-                </header>
+                header(locale: locale, tool: tool)
                 <main class="page" id="main-content" tabindex="-1">
                     error_boundary(
                         fallback: move |error| {
@@ -238,7 +182,14 @@ async fn layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                         (slot)
                     )
                 </main>
-                site_footer(locale: locale)
+                <footer class="site-footer">
+                    <div class="container footer-inner">
+                        icon(data: icons::BOOK, size: 19)
+                        (text.initiative_before)
+                        <strong>(text.initiative_name)</strong>
+                    </div>
+                </footer>
+                studio::help(locale: locale, tool: tool)
                 // Deferred tool controllers start before runtime hydration, even on a slow connection.
                 topcoat::runtime::script()
             </body>
@@ -428,135 +379,9 @@ impl IntoResponse for Typed {
     }
 }
 
-/// One flat line: the initiative behind the site, then plain links to its accounts and to the
-/// site's source code. Each account keeps its full name as the link's accessible name; the email
-/// link is named by its own text.
-#[component]
-async fn site_footer(cx: &Cx, locale: Locale) -> Result<impl View> {
-    let text = locale.text();
-    let social = &text.social;
-    let links = [
-        ("https://t.me/ieasybooks", &social.telegram),
-        ("https://youtube.com/@ieasybooks", &social.youtube),
-        ("https://x.com/iieasybooks", &social.x),
-        ("https://fb.com/ieasybooks", &social.facebook),
-        ("https://github.com/ieasybooks", &social.github),
-    ];
-    Ok(view! {
-        <footer class="site-footer">
-            <div class="container footer-inner">
-                <p>
-                    <span class="brand-name">(text.site_name)</span>
-                    (text.initiative_before)
-                    <a href=(INITIATIVE_URL)>(text.initiative_name)</a>
-                    (text.initiative_after)
-                </p>
-                <div class="footer-links">
-                    <ul role="list" aria-label=(social.label)>
-                        for (href, account) in links {
-                            <li>
-                                <a href=(href) aria-label=(account.label)>
-                                    (account.name)
-                                </a>
-                            </li>
-                        }
-                        <li>
-                            <a href="mailto:easybooksdev@gmail.com">(social.email)</a>
-                        </li>
-                    </ul>
-                    <a href=(SOURCE_URL)>(text.source_code)</a>
-                </div>
-            </div>
-        </footer>
-    })
-}
-
 #[page]
 async fn home(cx: &Cx) -> Result<impl View> {
-    let text = Locale::of(cx).text();
-    Ok(view! {
-        <section class="hero">
-            <div class="container container-narrow">
-                <h1>(text.tagline)</h1>
-                <p class="lead">(text.lead)</p>
-                <ul class="highlights" role="list">
-                    <li>
-                        icon(data: icons::FREE, size: 24)
-                        <span>(text.free)</span>
-                    </li>
-                    <li>
-                        icon(data: icons::PRIVATE, size: 24)
-                        <span>(text.files_deleted)</span>
-                    </li>
-                    <li>
-                        icon(data: icons::ARABIC, size: 24)
-                        <span>(text.arabic_first)</span>
-                    </li>
-                </ul>
-            </div>
-        </section>
-        <section class="section">
-            <div class="container container-narrow">
-                <h2 class="section-title">(text.tools_title)</h2>
-                <ul class="tools" role="list">
-                    tool_card(
-                        href: href!(transcribe::page).resolve(cx),
-                        name: text.transcription.name,
-                        description: text.transcription.description,
-                        action: text.open_tool,
-                        inputs: text.transcription.input_formats,
-                        outputs: text.transcription.output_formats
-                    )
-                    tool_card(
-                        href: href!(ocr::page).resolve(cx),
-                        name: text.ocr.name,
-                        description: text.ocr.description,
-                        action: text.open_tool,
-                        inputs: text.ocr.input_formats,
-                        outputs: text.ocr.output_formats
-                    )
-                    tool_card(
-                        href: href!(diacritize::page).resolve(cx),
-                        name: text.diacritization.name,
-                        description: text.diacritization.description,
-                        action: text.open_tool,
-                        inputs: text.diacritization.input_formats,
-                        outputs: text.diacritization.output_formats
-                    )
-                    <li class="tool-soon"><p>(text.more_tools)</p></li>
-                </ul>
-            </div>
-        </section>
-    })
-}
-
-#[component]
-async fn tool_card(
-    cx: &Cx,
-    href: String,
-    name: &str,
-    description: &str,
-    action: &str,
-    inputs: &str,
-    outputs: &str,
-) -> Result<impl View> {
-    Ok(view! {
-        <li>
-            <a class="tool" href=(href)>
-                <h3 class="tool-name">(name)</h3>
-                <p class="tool-description">(description)</p>
-                <p class="tool-formats">
-                    <span class="badge">(inputs)</span>
-                    <span class="forward">icon(data: icons::FORWARD, size: 16)</span>
-                    <span class="badge">(outputs)</span>
-                </p>
-                <p class="tool-action">
-                    <span>(action)</span>
-                    <span class="forward">icon(data: icons::FORWARD, size: 16)</span>
-                </p>
-            </a>
-        </li>
-    })
+    Ok(view! { transcribe::workspace() })
 }
 
 #[component]
@@ -593,5 +418,58 @@ async fn tool_hero(
                 }
             </div>
         </section>
+    })
+}
+
+#[component]
+async fn header(cx: &Cx, locale: Locale, tool: Tool) -> Result<impl View> {
+    let text = locale.text();
+    Ok(view! {
+        <header class="site-header">
+            <div class="container header-inner">
+                <a class="brand" href=(href!(home)) aria-label=(text.home_label)>
+                    <img class="brand-logo" src=(LOGO) alt="" width="40" height="40">
+                    <span class="brand-name">(text.site_name)</span>
+                </a>
+                <nav aria-label=(text.tools_title)>
+                    for tab in Tool::ALL {
+                        <a
+                            href=(tab.url(cx))
+                            aria-current=((tool == tab).then_some("page"))
+                        >
+                            (tab.icon())
+                            <span>(tab.labels(locale).nav)</span>
+                        </a>
+                    }
+                </nav>
+                <div class="utilities">
+                    <button id="guide" type="button" aria-haspopup="dialog">
+                        icon(data: icons::HELP, size: 18)
+                        (text.desk.help)
+                    </button>
+                    <form
+                        class="language-switch"
+                        data-reload-message=(text.workspace.language_reload)
+                        method="post"
+                        action=(href!(language::switch))
+                    >
+                        <input type="hidden" name="back" value=(uri(cx).path())>
+                        for other in Locale::ALL {
+                            if other != locale {
+                                <button
+                                    type="submit"
+                                    name="lang"
+                                    value=(other.code())
+                                    lang=(other.code())
+                                >
+                                    icon(data: icons::TRANSLATE, size: 16)
+                                    <span>(other.text().name)</span>
+                                </button>
+                            }
+                        }
+                    </form>
+                </div>
+            </div>
+        </header>
     })
 }

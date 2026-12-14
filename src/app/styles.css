@@ -1,20 +1,17 @@
-/* arabi.tools: warm paper, Arabic display headings and a single book-like column. Logical
-   properties (inline/block) keep the layout right for Arabic (RTL) and English (LTR) alike. */
-
 :root {
-  --font-body: "Gilroy", "Noto Naskh Arabic UI", system-ui, sans-serif;
-  --font-display: "Gilroy", "Thmanyah Serif Display", "Noto Naskh Arabic UI", serif;
-  --font-transcript: "Kitab", "Gilroy", "Noto Naskh Arabic UI", serif;
+  --font-body: Plex, Arial, sans-serif;
+  --font-display: Naskh, Plex, serif;
+  --font-transcript: Naskh, serif;
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
-  --paper: #f8f4ea;
-  --surface: #fffcf5;
-  --well: #f1ebdd;
-  --text: #2b2119;
-  --muted: #5f5245;
-  --faint: #6e5f50;
-  --line: rgb(74 52 30 / 0.16);
-  --line-soft: rgb(74 52 30 / 0.09);
-  --green: #1f5c49;
+  --paper: #fcfcf9;
+  --surface: #ffffff;
+  --well: #edf4ed;
+  --text: #172e28;
+  --muted: #40574f;
+  --faint: #596d65;
+  --line: #dbe2da;
+  --line-soft: rgb(24 61 43 / 0.09);
+  --green: #155e47;
   --green-strong: #164536;
   --green-soft: #e4ede6;
   --gold: #a4824a;
@@ -23,19 +20,11 @@
   --danger-soft: #f7e6df;
   --warning: #8a5a14;
   --warning-soft: #f5ead2;
-  --shadow: 0 2px 16px rgb(74 52 30 / 0.07);
+  --shadow: 0 2px 16px rgb(24 61 43 / 0.07);
   --radius: 1.25rem;
   --radius-control: 0.75rem;
-  /* One width for the header, the tool pages and the footer, wide enough for two panes side by
-     side; the home page keeps a narrower column. */
-  --page: 64rem;
-  --narrow: 48rem;
   /* The longest comfortable line of running text, such as a transcript's. */
   --measure: 44rem;
-  /* The root size relative to the browser's; Arabic is set larger. Page widths divide by it,
-     so a page is equally wide in both languages. */
-  --rem-scale: 1;
-
   color-scheme: light;
   color: var(--text);
   background: var(--paper);
@@ -46,13 +35,6 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-size-adjust: 100%;
-}
-
-/* Arabic letters read best a touch larger and with more room between lines. */
-:root:lang(ar) {
-  --rem-scale: 1.0625;
-  font-size: calc(var(--rem-scale) * 100%);
-  line-height: 1.75;
 }
 
 *,
@@ -165,101 +147,11 @@ svg {
   transform: scaleX(-1);
 }
 
-.container {
-  width: 100%;
-  max-width: calc((var(--page) + 4rem) / var(--rem-scale));
-  margin-inline: auto;
-  padding-inline: 1.25rem;
-}
-
-.container-narrow {
-  max-width: var(--narrow);
-}
-
-@media (min-width: 40rem) {
-  .container {
-    padding-inline: calc(2rem / var(--rem-scale));
-  }
-}
-
-/* Header */
-
-.site-header {
-  border-block-end: 1px solid var(--line-soft);
-}
-
-.header-inner {
-  display: flex;
-  flex-wrap: wrap;
-  padding-block: 0.75rem;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  min-height: 4.5rem;
-}
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.625rem;
-  min-inline-size: 0;
-  color: var(--text);
-  text-decoration: none;
-}
-
-.brand:hover {
-  color: var(--text);
-}
-
-.brand-logo {
-  flex-shrink: 0;
-  width: 2.5rem;
-  height: 2.5rem;
-}
-
-.brand-name {
-  font-family: var(--font-display);
-  font-weight: 700;
-}
-
-.brand .brand-name {
-  min-inline-size: 0;
-  font-size: 1.1875rem;
-  overflow-wrap: anywhere;
-}
-
-/* Thmanyah has one weight, and Arabic reads larger at it. */
-:lang(ar) .brand-name {
-  font-weight: 500;
-}
-
-:lang(ar) .brand .brand-name {
-  font-size: 1.375rem;
-}
-
-.language-switch button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.4375rem 1rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.language-switch button:hover {
-  border-color: var(--gold);
-  color: var(--text);
-}
-
 .page {
   flex: 1;
 }
 
-/* The home and 404 pages: a centred title, with an ornament under the lead. */
+/* 404 page: a centred title, with an ornament under the lead. */
 
 .hero {
   padding-block: 4.5rem 2rem;
@@ -285,112 +177,6 @@ svg {
   margin: 2rem auto 0;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 144 12'%3E%3Cpath d='M0 6h60M84 6h60' stroke='%23a4824a'/%3E%3Cpath d='M72 1l5 5-5 5-5-5z' fill='%23a4824a'/%3E%3Ccircle cx='63' cy='6' r='1' fill='%23a4824a'/%3E%3Ccircle cx='81' cy='6' r='1' fill='%23a4824a'/%3E%3C/svg%3E")
     center / contain no-repeat;
-}
-
-.highlights {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.75rem 1.75rem;
-  margin-block-start: 2rem;
-  color: var(--muted);
-}
-
-.highlights li {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.highlights svg {
-  color: var(--gold);
-}
-
-/* Home: the tools read like a table of contents. */
-
-.section {
-  padding-block: 1.5rem 5rem;
-}
-
-.section-title {
-  margin-block-end: 1.25rem;
-  font-size: 1.625rem;
-  text-align: center;
-}
-
-.tools {
-  border-block: 1px solid var(--line);
-}
-
-.tools > li + li {
-  border-block-start: 1px solid var(--line-soft);
-}
-
-.tool {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 0.25rem 2rem;
-  padding: 1.75rem 1rem;
-  color: inherit;
-  text-decoration: none;
-}
-
-.tool:hover {
-  background: rgb(255 252 245 / 0.75);
-  color: inherit;
-}
-
-.tool-name {
-  color: var(--green);
-  font-size: 1.875rem;
-}
-
-.tool-description {
-  color: var(--muted);
-}
-
-.tool-formats {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  margin-block-start: 0.25rem;
-  color: var(--faint);
-}
-
-.tool-formats .forward {
-  display: flex;
-}
-
-.badge {
-  color: var(--faint);
-  font-family: var(--font-mono);
-  font-size: 0.8125rem;
-}
-
-.tool-action {
-  display: inline-flex;
-  grid-column: 2;
-  grid-row: 1 / span 3;
-  align-items: center;
-  align-self: center;
-  gap: 0.5rem;
-  padding: 0.5rem 1.125rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--green);
-  font-weight: 500;
-}
-
-.tool:hover .tool-action {
-  border-color: var(--green);
-}
-
-.tool-soon {
-  padding: 1.25rem;
-  color: var(--faint);
-  text-align: center;
 }
 
 /* Tool and job pages: a compact title on the start edge of the page's column, so the tool
@@ -665,7 +451,7 @@ svg {
   background: var(--well);
 }
 
-.dropzone[data-selected="true"] > :is(.dropzone-icon, .dropzone-title, .dropzone-hint),
+.dropzone[data-selected="true"] > :is(.dropzone-icon, .dropzone-title, .dropzone-hint, .try-file),
 .dropzone:not([data-selected="true"]) > .file-row {
   display: none;
 }
@@ -989,7 +775,7 @@ progress::-moz-progress-bar {
 
 .not-found .error-code {
   color: var(--gold-text);
-  font-family: "Gilroy", sans-serif;
+  font-family: var(--font-body);
   font-size: 4.5rem;
   font-weight: 500;
   line-height: 1;
@@ -1005,51 +791,6 @@ progress::-moz-progress-bar {
 
 .not-found .lead + p {
   margin-block-start: 2rem;
-}
-
-/* Footer: one flat line, the initiative's credit, then plain links. Phones wrap it. */
-
-.site-footer {
-  margin-block-start: 2rem;
-  border-block-start: 1px solid var(--line-soft);
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.footer-inner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.25rem 2rem;
-  padding-block: 1rem;
-}
-
-.site-footer .brand-name {
-  color: var(--text);
-}
-
-/* The links run like words, so the accounts and the source code wrap as one line. */
-.footer-links :is(ul, li) {
-  display: inline;
-}
-
-/* Tall enough to tap. */
-.footer-links a {
-  display: inline-block;
-  margin-inline-end: 1.25rem;
-  padding-block: 0.25rem;
-  color: var(--muted);
-  text-decoration: none;
-}
-
-.footer-links > a {
-  margin-inline-end: 0;
-}
-
-.footer-links a:hover {
-  color: var(--text);
-  text-decoration: underline;
 }
 
 /* Phones: smaller titles and full-width actions. */
@@ -1073,18 +814,6 @@ progress::-moz-progress-bar {
 
   .workspace {
     padding-block-start: 1.25rem;
-  }
-
-  .tool {
-    grid-template-columns: 1fr;
-    padding-inline: 0.25rem;
-  }
-
-  .tool-action {
-    grid-column: 1;
-    grid-row: auto;
-    justify-self: start;
-    margin-block-start: 0.75rem;
   }
 
   .job {
@@ -1122,7 +851,7 @@ progress::-moz-progress-bar {
   --dz-pad: 1.5rem;
   --dz-band: 3rem;
   --dz-field: 11rem;
-  --dz-tint: rgb(74 52 30 / 0.035);
+  --dz-tint: rgb(24 61 43 / 0.035);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -1281,7 +1010,7 @@ progress::-moz-progress-bar {
   color: var(--danger);
 }
 
-/* The panel's foot: the model at the start, the run button at the end. */
+/* The run button and submission feedback. */
 .diacritize-foot {
   display: flex;
   flex-wrap: wrap;
@@ -1321,19 +1050,8 @@ progress::-moz-progress-bar {
   min-block-size: 0;
 }
 
-/* Until the first result, the placeholder takes its place. */
 [data-workspace="diacritization"] .workspace-result:not(:has(.result)) {
   display: none;
-}
-
-.workspace-review:has(.workspace-result .result) .result-placeholder {
-  display: none;
-}
-
-[data-workspace="diacritization"] .result-placeholder {
-  padding-block: 0.75rem;
-  color: var(--faint);
-  font-size: 1rem;
 }
 
 .reading-label,
@@ -1413,11 +1131,6 @@ progress::-moz-progress-bar {
 @media (min-width: 60rem) {
   .diacritize-box {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  /* Leave the same space as the source label and its gap before the empty output. */
-  [data-workspace="diacritization"] .result-placeholder {
-    margin-block-start: calc(0.875rem * 1.6 + 0.5rem);
   }
 
   [data-workspace="diacritization"] .workspace-review {
@@ -1555,8 +1268,8 @@ progress::-moz-progress-bar {
 .workspace-entry,
 [data-workspace],
 .job {
-  --radius: 0.75rem;
-  --radius-control: 0.5rem;
+  --radius: 1rem;
+  --radius-control: 0.625rem;
   --shadow: none;
 }
 
@@ -1847,7 +1560,7 @@ progress::-moz-progress-bar {
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: var(--surface);
-  box-shadow: 0 10px 28px rgb(74 52 30 / 0.16);
+  box-shadow: 0 10px 28px #dbe2da;
 }
 
 .menu-start > .menu-list {
@@ -2183,7 +1896,7 @@ progress::-moz-progress-bar {
   padding-inline: 0.5rem 1.75rem;
   border: 0;
   border-radius: 0.5rem;
-  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%235f5245'%3E%3Cpath fill-rule='evenodd' d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat right 0.375rem center / 1rem;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2340574f'%3E%3Cpath fill-rule='evenodd' d='M4.22 6.22a.75.75 0 0 1 1.06 0L8 8.94l2.72-2.72a.75.75 0 1 1 1.06 1.06l-3.25 3.25a.75.75 0 0 1-1.06 0L4.22 7.28a.75.75 0 0 1 0-1.06Z'/%3E%3C/svg%3E") no-repeat right 0.375rem center / 1rem;
   color: var(--muted);
   font: inherit;
   appearance: none;
@@ -2252,14 +1965,14 @@ progress::-moz-progress-bar {
 }
 
 .transcript-result.timestamps-hidden .cue-time {
-  display: none;
+  visibility: hidden;
 }
 
 /* With a pointer, a cue's row lights up and shows its copy button; touch screens always show
    the button. */
 @media (hover: hover) {
   .cue:hover {
-    background: rgb(74 52 30 / 0.035);
+    background: rgb(24 61 43 / 0.035);
   }
 
   .cue:not(:hover, :focus-within) .copy-cue {
@@ -2553,7 +2266,7 @@ progress::-moz-progress-bar {
 .ocr-view-choice label:has(:checked) {
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 1px 3px rgb(74 52 30 / 0.16);
+  box-shadow: 0 1px 3px #dbe2da;
 }
 
 .ocr-view-choice input {

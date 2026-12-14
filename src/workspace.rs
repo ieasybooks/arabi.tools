@@ -224,13 +224,9 @@ pub(crate) async fn progress_links(
     })
 }
 
-/// `placeholder` fills the result card before the first result arrives.
+/// The live reader and retry controls appear here as a job progresses.
 #[component]
-pub(crate) async fn review(
-    cx: &Cx,
-    locale: crate::i18n::Locale,
-    placeholder: Option<&'static str>,
-) -> Result<impl View> {
+pub(crate) async fn review(cx: &Cx, locale: crate::i18n::Locale) -> Result<impl View> {
     let text = &locale.text().workspace;
     Ok(view! {
         <section class="workspace-review">
@@ -253,9 +249,6 @@ pub(crate) async fn review(
                 tabindex="-1"
                 aria-label=(text.result)
             ></div>
-            if let Some(placeholder) = placeholder {
-                <p class="result-placeholder">(placeholder)</p>
-            }
         </section>
     })
 }

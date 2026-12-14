@@ -2,6 +2,7 @@
 
 mod jobs;
 use self::jobs::job::id;
+use crate::studio::{self, Tool};
 
 use topcoat::{
     Result,
@@ -31,10 +32,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     let text = &locale.text().diacritization;
     let tool = context::<Diacritization>(cx);
     Ok(view! {
-        super::tool_hero(locale: locale, name: text.name, lead: Some(text.description))
         <section class="workspace">
-            <div class="container workspace-layout">
+            <div class="container workspace-layout work diacritize">
                 <div class="workspace-entry">
+                    studio::heading(locale: locale, tool: Tool::Vowels)
                     if !tool.is_available() {
                         <div class="workspace-card">
                             <p class="notice" role="status">(text.unavailable)</p>
@@ -62,6 +63,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         }
                     }
                 </div>
+                studio::card(locale: locale, tool: Tool::Vowels)
             </div>
         </section>
         <script src=(COPY_SCRIPT) defer=(true)></script>
@@ -135,10 +137,7 @@ pub(super) async fn editor(
                     document_mode: document_mode,
                     source_needed: restore_source || document_mode
                 )
-                crate::workspace::review(
-                    locale: locale,
-                    placeholder: Some(locale.text().diacritization.result_placeholder)
-                )
+                crate::workspace::review(locale: locale)
             </div>
             crate::workspace::privacy_note(text: locale.diacritization_privacy())
             crate::workspace::bridge(job: job.clone())
@@ -198,6 +197,7 @@ async fn input_form(
             data-cancel-failed=(text.cancel_failed)
         >
             mode_tabs(locale: locale)
+            model_choice(locale: locale, model: model)
             text_input(locale: locale, source: source)
             document_input(locale: locale)
             <p id="diacritize-error" class="error" role="alert" hidden=(true)></p>
@@ -207,9 +207,7 @@ async fn input_form(
                     (locale.text().workspace.source_needed)
                 </p>
             }
-            // The panel's foot: the model, then the run button for the chosen mode.
             <div class="diacritize-foot">
-                model_choice(locale: locale, model: model)
                 <div class="form-actions">
                     <button
                         type="submit"
@@ -280,6 +278,12 @@ async fn text_input(cx: &Cx, locale: Locale, source: String) -> Result<impl View
                 (source)
             </textarea>
             <div class="diacritize-meta">
+                <button type="button" data-insert=(studio::STORY)>
+                    (locale.text().desk.insert)
+                </button>
+                <button type="button" data-clear="" hidden=(true)>
+                    (locale.text().desk.clear)
+                </button>
                 <p id="text-marks" class="diacritize-marks" hidden=(!marked)>
                     (text.marks_note)
                 </p>
@@ -321,16 +325,15 @@ async fn document_input(cx: &Cx, locale: Locale) -> Result<impl View> {
                     aria-label=(text.file_label)
                     aria-describedby="diacritize-error"
                 >
-                <span class="dropzone-icon">icon(data: icons::UPLOAD, size: 24)</span>
-                <p class="dropzone-title">(text.choose_file)</p>
-                <p class="dropzone-hint">(locale.diacritization_limits())</p>
+                studio::picker(locale: locale, tool: Tool::Vowels)
+                <p class="dropzone-hint">(locale.document_hint())</p>
                 crate::workspace::file_row(locale: locale, kinds: KINDS)
             </div>
         </div>
     })
 }
 
-/// What to diacritize: plain underline tabs across the top of the input panel.
+/// Mode selection stays above the model in both modes.
 #[component]
 async fn mode_tabs(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().diacritization;
@@ -358,6 +361,16 @@ async fn mode_tabs(cx: &Cx, locale: Locale) -> Result<impl View> {
                     <span>(text.document_mode)</span>
                 </label>
             </div>
+            <span class="mode-hint">
+                <span>
+                    (locale
+                        .text()
+                        .desk
+                        .limit
+                        .replace("{n}", &MAX_TEXT_CHARACTERS.to_string()))
+                </span>
+                <bdi dir="ltr">(text.input_formats)</bdi>
+            </span>
         </fieldset>
     })
 }
@@ -399,5 +412,132 @@ async fn model_choice(cx: &Cx, locale: Locale, model: Model) -> Result<impl View
                 <bdi lang="en" dir="ltr">(text.catt)</bdi>
             </label>
         </fieldset>
+    })
+}
+
+#[page("./sample")]
+pub(crate) async fn sample(cx: &Cx) -> Result<impl View> {
+    let locale = Locale::of(cx);
+    let text = &locale.text().diacritization;
+    let desk = &locale.text().desk;
+    Ok(view! {
+        <section class="container sample-result" id="sample-vowels">
+            <div class="result-heading">
+                studio::example_heading(locale: locale, tool: Tool::Vowels)
+                <div class="result-actions">
+                    <button
+                        type="button"
+                        class="button ghost compact"
+                        data-example-copy=""
+                    >
+                        icon(data: icons::COPY, size: 16)
+                        (desk.copy)
+                    </button>
+                    <a
+                        class="button primary compact"
+                        download="fajr.txt"
+                        href=(asset!("./samples/shakkelha.txt"))
+                        data-format="txt"
+                    >
+                        icon(data: icons::DOWNLOAD, size: 16)
+                        "TXT"
+                    </a>
+                    <a
+                        class="button ghost compact"
+                        download="fajr.docx"
+                        href=(asset!("./samples/shakkelha.docx"))
+                        data-format="docx"
+                    >
+                        icon(data: icons::DOWNLOAD, size: 16)
+                        "DOCX"
+                    </a>
+                </div>
+            </div>
+            <section class="comparison">
+                sample_controls(locale: locale)
+                <section>
+                    <div class="pane-heading">
+                        <h2>(text.source_label)</h2>
+                        <a
+                            class="icon-button"
+                            download="fajr.txt"
+                            href=(asset!("./samples/fajr.txt"))
+                            aria-label=(desk.original)
+                        >
+                            icon(data: icons::DOWNLOAD, size: 18)
+                        </a>
+                    </div>
+                    <p lang="ar" dir="rtl">(studio::STORY)</p>
+                </section>
+                <section>
+                    <div class="pane-heading">
+                        <h2>(text.result_label)</h2>
+                        <button
+                            class="icon-button"
+                            type="button"
+                            data-example-copy=""
+                            aria-label=(desk.copy)
+                        >
+                            icon(data: icons::COPY, size: 18)
+                        </button>
+                    </div>
+                    <p id="marked" class="marks" lang="ar" dir="rtl">
+                        (studio::SHAKKELHA)
+                    </p>
+                </section>
+                crate::result_controls::copy_feedback(locale: locale)
+            </section>
+            <div class="sample-links">
+                <a href=(href!(page))>
+                    <span class="forward">icon(data: icons::BACK, size: 18)</span>
+                    (desk.vowels.nav)
+                </a>
+            </div>
+        </section>
+        <script src=(COPY_SCRIPT) defer=(true)></script>
+    })
+}
+
+#[component]
+async fn sample_controls(cx: &Cx, locale: Locale) -> Result<impl View> {
+    let text = &locale.text().diacritization;
+    let desk = &locale.text().desk;
+    Ok(view! {
+        <div class="compare-controls">
+            <fieldset class="model-choice">
+                <legend class="visually-hidden">(text.model)</legend>
+                for (model, marked, plain_file, docx) in [
+                    (
+                        Model::Shakkelha,
+                        studio::SHAKKELHA,
+                        asset!("./samples/shakkelha.txt"),
+                        asset!("./samples/shakkelha.docx"),
+                    ),
+                    (
+                        Model::Catt,
+                        studio::CATT,
+                        asset!("./samples/catt.txt"),
+                        asset!("./samples/catt.docx"),
+                    ),
+                ] {
+                    <label>
+                        <input
+                            type="radio"
+                            name="model"
+                            value=(model.as_str())
+                            checked=(model == Model::Shakkelha)
+                            data-marked=(marked)
+                            data-txt=(plain_file)
+                            data-docx=(docx)
+                        >
+                        <bdi>(locale.diacritization_model(model))</bdi>
+                    </label>
+                }
+            </fieldset>
+            <label class="timestamps-choice">
+                <input type="checkbox" checked=(true) data-marks="">
+                (desk.color)
+            </label>
+        </div>
     })
 }

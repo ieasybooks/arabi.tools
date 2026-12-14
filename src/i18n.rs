@@ -248,16 +248,14 @@ impl Locale {
                     Engine::Drive => "نتعرّف على اللغة تلقائيًا.",
                     Engine::Waraqa => "مخصّص للعربية ويحافظ على التشكيل.",
                 };
-                format!(
-                    "ملف PDF أو JPG أو PNG واحد، حتى {megabytes} ميغابايت و{pages} صفحة. {note}"
-                )
+                format!("PDF أو JPG أو PNG، حتى {megabytes} ميغابايت و{pages} صفحة. {note}")
             }
             Self::En => {
                 let note = match engine {
-                    Engine::Drive => "The language is detected automatically.",
-                    Engine::Waraqa => "Built for Arabic and preserves diacritics.",
+                    Engine::Drive => "Automatic language detection.",
+                    Engine::Waraqa => "Arabic with diacritics.",
                 };
-                format!("One PDF, JPG or PNG, up to {megabytes} MB and {pages} pages. {note}")
+                format!("PDF, JPG or PNG · {megabytes} MB · {pages} pages. {note}")
             }
         }
     }
@@ -328,6 +326,14 @@ impl Locale {
             .replace("{max}", &MAX_TEXT_CHARACTERS.to_string())
     }
 
+    pub fn document_hint(self) -> String {
+        let mb = max_megabytes();
+        match self {
+            Self::Ar => format!("TXT بترميز UTF-8 أو DOCX، حتى {mb} ميغابايت."),
+            Self::En => format!("UTF-8 TXT or DOCX, up to {mb} MB."),
+        }
+    }
+
     pub fn diacritization_limits(self) -> String {
         match self {
             Self::Ar => format!(
@@ -374,7 +380,53 @@ fn keep_minutes() -> u64 {
     KEEP_FINISHED.as_secs() / 60
 }
 
-/// Fixed text of the whole site.
+/// Labels shared by the tool pages and their worked examples.
+pub struct Desk {
+    pub help: &'static str,
+    pub using: &'static str,
+    pub close: &'static str,
+    pub try_example: &'static str,
+    pub example: &'static str,
+    pub sample: &'static str,
+    pub title: &'static str,
+    pub insert: &'static str,
+    pub clear: &'static str,
+    pub play: &'static str,
+    pub pause: &'static str,
+    pub seek: &'static str,
+    pub play_from: &'static str,
+    pub play_error: &'static str,
+    pub next: &'static str,
+    pub previous: &'static str,
+    pub lens: &'static str,
+    pub keys: &'static str,
+    pub hide_marks: &'static str,
+    pub show_marks: &'static str,
+    pub color: &'static str,
+    pub repeat: &'static str,
+    pub original: &'static str,
+    pub copy: &'static str,
+    pub try_help: &'static str,
+    pub save_help: &'static str,
+    pub save: &'static str,
+    pub privacy: &'static str,
+    pub pages: &'static str,
+    pub limit: &'static str,
+    pub example_error: &'static str,
+    pub audio: ToolText,
+    pub scan: ToolText,
+    pub vowels: ToolText,
+}
+
+pub struct ToolText {
+    pub nav: &'static str,
+    pub heading: &'static str,
+    pub sub: &'static str,
+    pub kind: &'static str,
+    pub more: &'static str,
+    pub usage: &'static str,
+}
+
 pub struct Text {
     pub all_tools: &'static str,
     /// This language's name, written in it, for the language switch.
@@ -385,23 +437,15 @@ pub struct Text {
     pub home_label: &'static str,
     pub skip_to_main: &'static str,
     pub tagline: &'static str,
-    pub lead: &'static str,
     /// The site's description for search results and link previews.
     pub description: &'static str,
     /// What the link-preview image shows.
     pub preview_alt: &'static str,
     pub free: &'static str,
-    pub files_deleted: &'static str,
-    pub arabic_first: &'static str,
     pub tools_title: &'static str,
-    pub open_tool: &'static str,
-    pub more_tools: &'static str,
-    pub source_code: &'static str,
-    /// The footer's mention of the initiative, around its linked name.
     pub initiative_before: &'static str,
     pub initiative_name: &'static str,
-    pub initiative_after: &'static str,
-    pub social: SocialText,
+    pub desk: Desk,
     pub not_found_title: &'static str,
     pub not_found: &'static str,
     pub back_home: &'static str,
@@ -465,31 +509,10 @@ pub struct WorkspaceText {
     pub result: &'static str,
 }
 
-/// The initiative's accounts, linked from the footer.
-pub struct SocialText {
-    /// The list's accessible name.
-    pub label: &'static str,
-    pub telegram: Account,
-    pub youtube: Account,
-    pub x: Account,
-    pub facebook: Account,
-    pub github: Account,
-    /// The email link's text, which is also its accessible name.
-    pub email: &'static str,
-}
-
-/// One of the initiative's accounts: the link's short text, and its full accessible name.
-pub struct Account {
-    pub name: &'static str,
-    pub label: &'static str,
-}
-
 /// Fixed text of the transcription tool.
 pub struct TranscriptionText {
-    pub input_formats: &'static str,
     pub output_formats: &'static str,
     pub name: &'static str,
-    pub description: &'static str,
     pub transcript_title: &'static str,
     pub file_label: &'static str,
     pub choose_file: &'static str,
@@ -525,7 +548,6 @@ pub struct OcrText {
     pub review: OcrReviewText,
     pub name: &'static str,
     pub description: &'static str,
-    pub input_formats: &'static str,
     pub output_formats: &'static str,
     pub model: &'static str,
     pub drive: &'static str,
@@ -640,7 +662,6 @@ pub struct DiacritizationText {
     pub download_docx: &'static str,
     pub download_original: &'static str,
     pub another: &'static str,
-    pub result_placeholder: &'static str,
     /// Shown by the count while the text already has diacritics.
     pub marks_note: &'static str,
     pub closed: &'static str,
@@ -669,42 +690,68 @@ static AR: Text = Text {
     home_label: "الصفحة الرئيسية",
     skip_to_main: "انتقل إلى المحتوى الرئيسي",
     tagline: "أدوات مجانية للغة العربية",
-    lead: "أدوات بسيطة لمن يعمل بالعربية: ارفع ملفك واحصل على النتيجة، دون حساب أو تثبيت.",
     description: "أدوات مجانية لتفريغ الصوت واستخراج النص من ملفات PDF والصور وتشكيل النص العربي، دون حساب أو تثبيت.",
     preview_alt: "شعار أدوات العربية، وتحته: أدوات مجانية للغة العربية. تفريغ الصوت · استخراج النص من PDF والصور · التشكيل التلقائي",
-    free: "مجانية بلا حساب",
-    files_deleted: "تُحذف ملفاتك تلقائيًا",
-    arabic_first: "للعربية أولًا",
+    free: "مجّانًا دون حساب",
     tools_title: "الأدوات",
-    open_tool: "افتح الأداة",
-    more_tools: "المزيد من الأدوات قريبًا.",
-    source_code: "الشيفرة المصدرية",
-    initiative_before: " مشروع من مبادرة ",
+    initiative_before: "من مشاريع",
     initiative_name: "الكتب الميسّرة",
-    initiative_after: ".",
-    social: SocialText {
-        label: "روابط التواصل",
-        telegram: Account {
-            name: "تيليجرام",
-            label: "قناتنا على تيليجرام",
+    desk: Desk {
+        help: "المساعدة",
+        using: "كيف أستخدم الأداة؟",
+        close: "إغلاق",
+        try_example: "أو جرّب",
+        example: "مثال «حلقة الفجر»",
+        sample: "مثال",
+        title: "حلقة الفجر",
+        insert: "إدراج نص المثال",
+        clear: "مسح النص",
+        play: "تشغيل",
+        pause: "إيقاف مؤقت",
+        seek: "موضع التشغيل",
+        play_from: "تشغيل من",
+        play_error: "تعذّر تشغيل التسجيل.",
+        next: "الجملة التالية",
+        previous: "الجملة السابقة",
+        lens: "اختر كلمة لتكبيرها على الصفحة",
+        keys: "استخدم الأسهم لتكبير كلمة أو الانتقال بين الجمل",
+        hide_marks: "إخفاء الحركات",
+        show_marks: "إظهار الحركات",
+        color: "تمييز الحركات",
+        repeat: "إعادة كتابة الحركات",
+        original: "تنزيل الأصل",
+        copy: "نسخ النص",
+        try_help: "كيف أجرّب المثال؟",
+        save_help: "كيف أحفظ النتيجة؟",
+        save: "انسخ النص أو اختر الصيغة المناسبة من أعلى النتيجة. يمكنك العودة إلى نتيجة مهمتك من رابطها قبل انتهاء صلاحيتها.",
+        privacy: "متى تُحذف ملفاتي؟",
+        pages: "حتى {n} صفحة",
+        limit: "حتى {n} حرف",
+        example_error: "تعذّر تحميل المثال. حاول مرة أخرى.",
+        audio: ToolText {
+            nav: "تفريغ الصوت",
+            heading: "من الصوت إلى النص",
+            sub: "حوّل تسجيلك إلى نصّ وملف ترجمة متزامن.",
+            kind: "مثال صوتي",
+            more: "عرض التفريغ كاملًا",
+            usage: "اضغط على الشريط للاستماع إلى التسجيل، أو اختر موضعًا على الموجة. افتح التفريغ واضغط على توقيت أي مقطع لتشغيله.",
         },
-        youtube: Account {
-            name: "يوتيوب",
-            label: "قناتنا على يوتيوب",
+        scan: ToolText {
+            nav: "استخراج النص",
+            heading: "من الصورة إلى النص",
+            sub: "استخرج نصًّا من الصور وملفات PDF.",
+            kind: "نص مستخرج",
+            more: "مقارنة الصفحة بالنص",
+            usage: "اختر كلمة في الصفحة أو النص لتكبيرها. تنقّل بين الجمل بالسهمين وافتح المقارنة للبحث في النص ومراجعة الصفحة.",
         },
-        x: Account {
-            name: "إكس",
-            label: "حسابنا على إكس",
+        vowels: ToolText {
+            nav: "تشكيل النص",
+            heading: "تشكيل النص العربي",
+            sub: "أضف الحركات إلى نصّ عربي أو مستند.",
+            kind: "مثال للتشكيل",
+            more: "قبل التشكيل وبعده",
+            usage: "اضغط على القلم لإعادة كتابة الحركات. افتح المقارنة وبدّل بين النموذجين لمراجعة الفرق.",
         },
-        facebook: Account {
-            name: "فيسبوك",
-            label: "صفحتنا على فيسبوك",
-        },
-        github: Account {
-            name: "GitHub",
-            label: "حسابنا على GitHub للمبرمجين",
-        },
-        email: "البريد الإلكتروني",
     },
     not_found_title: "الصفحة غير موجودة",
     not_found: "هذه الصفحة غير موجودة، أو انتهت صلاحيتها.",
@@ -758,7 +805,7 @@ static AR: Text = Text {
         name: "تشكيل النص العربي",
         description: "أضف التشكيل إلى نص عربي أو مستند TXT أو DOCX، باستخدام شكِّلها أو CATT.",
         input_formats: "نص · TXT · DOCX",
-        output_formats: "نص مشكول · TXT · DOCX",
+        output_formats: "TXT · DOCX",
         input_mode: "طريقة الإدخال",
         text_mode: "نص",
         document_mode: "مستند",
@@ -775,7 +822,7 @@ static AR: Text = Text {
         submit_text: "شكِّل النص",
         submit_document: "شكِّل المستند",
         file_label: "ملف TXT أو DOCX",
-        choose_file: "اختر مستندًا، أو اسحبه وأفلته هنا",
+        choose_file: "اختر مستندًا",
         uploading: "جارٍ رفع الملف…",
         submitting: "جارٍ إرسال النص…",
         upload_failed: "تعذّر إرسال الطلب. تحقّق من اتصالك وحاول مرة أخرى.",
@@ -794,7 +841,6 @@ static AR: Text = Text {
         download_docx: "تنزيل مستند Word (DOCX)",
         download_original: "تنزيل الملف الأصلي",
         another: "تشكيل نص أو مستند آخر",
-        result_placeholder: "يظهر النص المشكول هنا.",
         marks_note: "ستُستبدل الحركات الموجودة في النص، فراجع النتيجة.",
         closed: "نحدّث الموقع الآن. حاول مرة أخرى بعد بضع دقائق.",
         full: "الطابور ممتلئ الآن. حاول مرة أخرى بعد بضع دقائق.",
@@ -812,13 +858,11 @@ static AR: Text = Text {
         unavailable: "أداة التشكيل غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
     },
     transcription: TranscriptionText {
-        input_formats: "MP3 · M4A",
         output_formats: "TXT · SRT",
         name: "تفريغ الصوت",
-        description: "حوّل تسجيلات MP3 وM4A إلى نص مكتوب وملف ترجمة SRT.",
         transcript_title: "النص",
         file_label: "الملف الصوتي",
-        choose_file: "اختر ملفًا صوتيًا، أو اسحبه وأفلته هنا",
+        choose_file: "اختر ملفًا صوتيًا",
         submit: "ابدأ التفريغ",
         uploading: "جارٍ رفع الملف…",
         upload_failed: "تعذّر رفع الملف. تحقّق من اتصالك وحاول مرة أخرى.",
@@ -878,7 +922,6 @@ static AR: Text = Text {
         },
         name: "استخراج النص من الصور",
         description: "حوّل ملفات PDF وصور JPG وPNG إلى نص قابل للتحرير باستخدام Google Drive أو ورقة، ونزّله بصيغ TXT وDOCX وJSON.",
-        input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
         model: "النموذج",
         drive: "Google Drive",
@@ -888,7 +931,7 @@ static AR: Text = Text {
         partial_unavailable: "أحد النماذج غير متاح مؤقتًا. يمكنك استخدام النموذج المتاح الآن.",
         preview_title: "النص صفحةً صفحة",
         file_label: "ملف PDF أو صورة",
-        choose_file: "اختر ملف PDF أو صورة، أو اسحبه وأفلته هنا",
+        choose_file: "اختر ملف PDF أو صورة",
         submit: "ابدأ استخراج النص",
         uploading: "جارٍ رفع الملف…",
         upload_failed: "تعذّر رفع الملف. تحقّق من اتصالك وحاول مرة أخرى.",
@@ -927,42 +970,68 @@ static EN: Text = Text {
     home_label: "Homepage",
     skip_to_main: "Skip to main content",
     tagline: "Free tools for the Arabic language",
-    lead: "Simple tools for working in Arabic. Upload a file and get the result, with no account and nothing to install.",
     description: "Free tools for audio transcription, extracting text from PDFs and images, and Arabic diacritization, with no account and nothing to install.",
     preview_alt: "The arabi.tools logo above the words: Free tools for the Arabic language. Audio transcription · PDF/image text recognition · Automatic diacritization",
-    free: "Free, no account",
-    files_deleted: "Files deleted automatically",
-    arabic_first: "Arabic first",
+    free: "Free, no account required",
     tools_title: "Tools",
-    open_tool: "Open tool",
-    more_tools: "More tools are on the way.",
-    source_code: "Source code",
-    initiative_before: " is a project of the ",
+    initiative_before: "A project by",
     initiative_name: "iEasyBooks",
-    initiative_after: " initiative.",
-    social: SocialText {
-        label: "Social links",
-        telegram: Account {
-            name: "Telegram",
-            label: "Our Telegram channel",
+    desk: Desk {
+        help: "Help",
+        using: "Using this tool",
+        close: "Close",
+        try_example: "or try",
+        example: "the Fajr circle sample",
+        sample: "Sample",
+        title: "The Fajr circle",
+        insert: "Insert sample",
+        clear: "Clear text",
+        play: "Play",
+        pause: "Pause",
+        seek: "Playback position",
+        play_from: "Play at",
+        play_error: "Unable to play the recording.",
+        next: "Next sentence",
+        previous: "Previous sentence",
+        lens: "Choose a word to magnify it",
+        keys: "Use arrow keys to magnify words or change sentences",
+        hide_marks: "Hide marks",
+        show_marks: "Show marks",
+        color: "Highlight marks",
+        repeat: "Replay the pen",
+        original: "Download original",
+        copy: "Copy text",
+        try_help: "How do I try the sample?",
+        save_help: "How do I save the result?",
+        save: "Copy the text or select a format above the result. You can revisit a job using its link until it expires.",
+        privacy: "When are files deleted?",
+        pages: "Up to {n} pages",
+        limit: "Up to {n} characters",
+        example_error: "Could not load the sample. Try again.",
+        audio: ToolText {
+            nav: "Transcribe",
+            heading: "Audio transcription",
+            sub: "Get a transcript and timed subtitles.",
+            kind: "Audio sample",
+            more: "Full transcript",
+            usage: "Tap the cassette to listen or seek on the waveform. Open the transcript and choose a timestamp to play that segment.",
         },
-        youtube: Account {
-            name: "YouTube",
-            label: "Our YouTube channel",
+        scan: ToolText {
+            nav: "Extract text",
+            heading: "Text from images",
+            sub: "Extract text from images and PDFs.",
+            kind: "Extracted text",
+            more: "Compare text",
+            usage: "Select a word to magnify it. Use the arrows to change sentences. Open the comparison to search and check the page.",
         },
-        x: Account {
-            name: "X",
-            label: "Our X account",
+        vowels: ToolText {
+            nav: "Diacritize",
+            heading: "Arabic diacritics",
+            sub: "Add vowel marks to Arabic text or files.",
+            kind: "Sample",
+            more: "Compare texts",
+            usage: "Tap the pen to replay the marks. Open the comparison and switch between models to compare their readings.",
         },
-        facebook: Account {
-            name: "Facebook",
-            label: "Our Facebook page",
-        },
-        github: Account {
-            name: "GitHub",
-            label: "Our GitHub account for developers",
-        },
-        email: "Email",
     },
     not_found_title: "Page not found",
     not_found: "This page doesn't exist, or it has expired.",
@@ -1016,7 +1085,7 @@ static EN: Text = Text {
         name: "Arabic diacritization",
         description: "Add diacritics to Arabic text or a TXT or DOCX document using شكِّلها or CATT.",
         input_formats: "Text · TXT · DOCX",
-        output_formats: "Diacritized text · TXT · DOCX",
+        output_formats: "TXT · DOCX",
         input_mode: "Input method",
         text_mode: "Text",
         document_mode: "Document",
@@ -1033,7 +1102,7 @@ static EN: Text = Text {
         submit_text: "Diacritize text",
         submit_document: "Diacritize document",
         file_label: "TXT or DOCX file",
-        choose_file: "Choose a document, or drop it here",
+        choose_file: "Choose a document",
         uploading: "Uploading…",
         submitting: "Sending text…",
         upload_failed: "The request failed. Check your connection and try again.",
@@ -1052,7 +1121,6 @@ static EN: Text = Text {
         download_docx: "Download Word document (.docx)",
         download_original: "Download original file",
         another: "Diacritize another text or document",
-        result_placeholder: "The diacritized text appears here.",
         marks_note: "Existing diacritics are replaced; review the result.",
         closed: "We are updating the site. Please try again in a few minutes.",
         full: "The queue is full right now. Please try again in a few minutes.",
@@ -1070,13 +1138,11 @@ static EN: Text = Text {
         unavailable: "Arabic diacritization is temporarily unavailable. Please try again later.",
     },
     transcription: TranscriptionText {
-        input_formats: "MP3 · M4A",
         output_formats: "TXT · SRT",
         name: "Audio transcription",
-        description: "Turn MP3 and M4A recordings into text and SRT subtitles.",
         transcript_title: "Transcript",
         file_label: "Audio file",
-        choose_file: "Choose an audio file, or drop it here",
+        choose_file: "Choose an audio file",
         submit: "Start transcription",
         uploading: "Uploading…",
         upload_failed: "The upload failed. Check your connection and try again.",
@@ -1136,7 +1202,6 @@ static EN: Text = Text {
         },
         name: "Text recognition (OCR)",
         description: "Turn PDFs and JPG or PNG images into editable text using Google Drive or Waraqa, with TXT, DOCX and JSON downloads.",
-        input_formats: "PDF · JPG · PNG",
         output_formats: "TXT · DOCX · JSON",
         model: "Model",
         drive: "Google Drive",
@@ -1146,7 +1211,7 @@ static EN: Text = Text {
         partial_unavailable: "One model is temporarily unavailable. You can use the available model now.",
         preview_title: "Text by page",
         file_label: "PDF or image file",
-        choose_file: "Choose a PDF or image, or drop it here",
+        choose_file: "Choose a PDF or image",
         submit: "Extract text",
         uploading: "Uploading…",
         upload_failed: "The upload failed. Check your connection and try again.",
