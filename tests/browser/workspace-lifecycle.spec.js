@@ -18,6 +18,12 @@ const pending = () => {
   return { promise, release };
 };
 
+async function uploadFixture(tool) {
+  return tool === 'transcribe'
+    ? { name: 'speech.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) }
+    : { name: 'page.png', mimeType: 'image/png', buffer: image };
+}
+
 async function locale(page, tool, language) {
   await page.goto(`/${tool}`);
   if (language === 'en') await page.getByRole('button', { name: 'English', exact: true }).click();
@@ -31,8 +37,7 @@ for (const tool of ['transcribe', 'ocr']) {
   for (const language of ['ar', 'en']) {
     test(`${tool} keeps its input and source ownership across retry in ${language}, desktop and 320px`, async ({ page }) => {
       await locale(page, tool, language);
-      const file = tool === 'transcribe' ? { name: 'speech.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) }
-        : { name: 'page.png', mimeType: 'image/png', buffer: image };
+      const file = await uploadFixture(tool);
       const input = page.locator('#upload-form [name=file]');
       const submit = page.locator('#upload-form [type=submit]');
       await input.setInputFiles(file);
@@ -105,8 +110,7 @@ for (const tool of ['transcribe', 'ocr']) {
     const submit = form.locator('[type=submit]');
     const inputNote = page.locator('[data-workspace] > .privacy-note');
     const resultNote = page.locator('.workspace-result .privacy-note');
-    const file = tool === 'transcribe' ? { name: 'speech.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) }
-      : { name: 'page.png', mimeType: 'image/png', buffer: image };
+    const file = await uploadFixture(tool);
     // Before a file is chosen the drop zone is the whole input; a file makes it one bar with the
     // filled run button at its end.
     await expect(submit).toBeHidden();
@@ -564,46 +568,50 @@ for (const language of ['ar', 'en']) {
   });
 }
 
-for (const language of ['ar', 'en']) {
-  test(`a late acceptance cannot hide another tab’s active transcription in ${language}`, async ({ page, context, request }) => {
-    await locale(page, 'transcribe', language);
-    const delayed = pending();
-    let first;
-    await page.route('**/transcribe/jobs/*/audio', async route => {
-      // Hold the headers outside the shared browser context until the second job starts.
-      const response = await request.post(route.request().url(), {
-        multipart: { file: { name: 'first.mp3', mimeType: 'audio/mpeg', buffer: await readFile(speech) } },
+for (const [tool, endpoint, cookie] of [
+  ['transcribe', 'audio', 'transcription_job'],
+  ['ocr', 'document', 'ocr_job'],
+]) {
+  for (const language of ['ar', 'en']) {
+    test(`a late acceptance cannot hide another tab’s active ${tool} job in ${language}`, async ({ page, context, request }) => {
+      await locale(page, tool, language);
+      const file = await uploadFixture(tool);
+      const delayed = pending();
+      let first;
+      await page.route(`**/${tool}/jobs/*/${endpoint}`, async route => {
+        // Hold the headers outside the shared browser context until the second job starts.
+        const response = await request.post(route.request().url(), { multipart: { file } });
+        first = await response.json();
+        await delayed.promise;
+        await route.fulfill({ response });
       });
-      first = await response.json();
-      await delayed.promise;
-      await route.fulfill({ response });
-    });
-    const send = async tab => {
-      await tab.locator('#upload-form [name=file]').setInputFiles(speech);
-      await tab.locator('#upload-form [type=submit]').click();
-    };
-    try {
-      await send(page);
-      await expect.poll(() => first?.next).toBeTruthy();
-      await expect.poll(async () => (await page.request.get(first.next)).text(), { timeout: 30_000 }).toContain('data-phase="completed"');
+      const send = async tab => {
+        await tab.locator('#upload-form [name=file]').setInputFiles(file);
+        await tab.locator('#upload-form [type=submit]').click();
+      };
+      try {
+        await send(page);
+        await expect.poll(() => first?.next).toBeTruthy();
+        await expect.poll(async () => (await page.request.get(first.next)).text(), { timeout: 30_000 }).toContain('data-phase="completed"');
 
-      const second = await context.newPage();
-      await second.goto('/transcribe');
-      // Hold the observer so that completion cannot race this tab's reload.
-      await second.route('**/transcribe/observe', route => route.abort());
-      await send(second);
-      await expect(second.locator('[data-workspace]')).toHaveAttribute('data-phase', 'observing');
-      const job = await second.locator('.workspace-recovery').getAttribute('href');
-      expect(job).not.toBe(first.next);
-      delayed.release();
-      await expect.poll(async () => (await context.cookies()).find(c => c.name === 'transcription_job')?.value).toBe(first.job_id);
-      await second.reload();
-      await expect(second).toHaveURL(new RegExp(`${job}$`), { timeout: 3000 });
-      await expect(second.locator('[data-phase=completed]')).toBeVisible();
-    } finally {
-      delayed.release();
-    }
-  });
+        const second = await context.newPage();
+        await second.goto(`/${tool}`);
+        // Hold the observer so that completion cannot race this tab's reload.
+        await second.route(`**/${tool}/observe`, route => route.abort());
+        await send(second);
+        await expect(second.locator('[data-workspace]')).toHaveAttribute('data-phase', 'observing');
+        const job = await second.locator('.workspace-recovery').getAttribute('href');
+        expect(job).not.toBe(first.next);
+        delayed.release();
+        await expect.poll(async () => (await context.cookies()).find(c => c.name === cookie)?.value).toBe(first.job_id);
+        await second.reload();
+        await expect(second).toHaveURL(new RegExp(`${job}$`), { timeout: 3000 });
+        await expect(second.locator('[data-phase=completed]')).toBeVisible();
+      } finally {
+        delayed.release();
+      }
+    });
+  }
 }
 
 for (const tool of ['transcribe', 'ocr', 'diacritize']) {
