@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/ieasybooks/arabi.tools/compare/v0.10.2...v0.11.0) (2026-12-14)
+
+
+### Features
+
+* redesign the Arabic tools and add interactive examples and result readers ([242eed2](https://github.com/ieasybooks/arabi.tools/commit/242eed22c102f0f67a132efe557b47e9ec46b069))
+* redesign the Arabic tools and add interactive examples and result readers ([e148e3b](https://github.com/ieasybooks/arabi.tools/commit/e148e3bc02d5b2fa85ec4606c37c20e612897360))
+
+
+### Bug Fixes
+
+* keep phone inputs and illustrations aligned across tools and document modes ([1ddde74](https://github.com/ieasybooks/arabi.tools/commit/1ddde74a54107e9d06f2675462859f554d69fa20))
+
 ## [0.10.2](https://github.com/ieasybooks/arabi.tools/compare/v0.10.1...v0.10.2) (2026-12-14)
 
 
