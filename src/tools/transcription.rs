@@ -189,7 +189,10 @@ impl Language {
                     unresolved_ms = result.unresolved_duration.as_millis(),
                     "transcription coverage"
                 );
-                Transcript::finish(&name, &language.code, result)
+                tokio::task::spawn_blocking(move || {
+                    Transcript::finish(&name, &language.code, result)
+                })
+                .await?
             },
         )
     }
@@ -205,7 +208,9 @@ fn transcription_error(error: tafrigh::Error) -> anyhow::Error {
             let reason = match source.downcast_ref::<WitError>() {
                 Some(WitError::Status { status, .. }) => format!("HTTP {status}"),
                 Some(WitError::InvalidResponse(_)) => "invalid response".into(),
+                Some(WitError::Request(err)) if err.is_timeout() => "timeout".into(),
                 Some(WitError::Request(_)) => "transport error".into(),
+                Some(WitError::Api { .. }) => "API error".into(),
                 Some(WitError::Encode(_)) => "audio encoding error".into(),
                 _ => "recognition error".into(),
             };
@@ -590,16 +595,46 @@ mod tests {
 
     #[test]
     fn wit_response_bodies_do_not_reach_the_job_log() {
-        let error = transcription_error(tafrigh::Error::Recognition {
-            index: 4,
-            start: 0.0,
-            end: 1.0,
-            source: Box::new(tafrigh_wit::WitError::Status {
-                status: 403,
-                body: "private diagnostic".into(),
-                retry_after: None,
-            }),
+        use tafrigh_wit::WitError;
+        let diagnostic = "private diagnostic";
+        for (error, expected) in [
+            (
+                WitError::Status {
+                    status: 403,
+                    body: diagnostic.into(),
+                    retry_after: None,
+                },
+                "HTTP 403",
+            ),
+            (
+                WitError::Api {
+                    code: diagnostic.into(),
+                    message: diagnostic.into(),
+                },
+                "API error",
+            ),
+            (
+                WitError::InvalidResponse(diagnostic.into()),
+                "invalid response",
+            ),
+            (WitError::Encode(diagnostic.into()), "audio encoding error"),
+        ] {
+            let error = transcription_error(tafrigh::Error::Recognition {
+                index: 4,
+                start: 0.0,
+                end: 1.0,
+                source: Box::new(error),
+            });
+            assert_eq!(
+                format!("{error:#}"),
+                format!("Wit chunk #4 failed with {expected}")
+            );
+        }
+        let error = transcription_error(tafrigh::Error::Decode {
+            path: diagnostic.into(),
+            message: diagnostic.into(),
         });
-        assert_eq!(format!("{error:#}"), "Wit chunk #4 failed with HTTP 403");
+        assert!(error.is::<DamagedRecording>());
+        assert!(!format!("{error:#}").contains(diagnostic));
     }
 }

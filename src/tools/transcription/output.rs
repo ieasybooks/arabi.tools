@@ -43,12 +43,21 @@ impl Transcript {
         );
         let mut ranges: Vec<(f64, f64)> = Vec::new();
         for gap in result.gaps {
-            if let Some((_, end)) = ranges.last_mut()
-                && gap.start <= *end
+            ensure!(
+                gap.start >= 0.0 && gap.end.is_finite() && gap.end > gap.start,
+                "invalid gap bounds"
+            );
+            // Match SRT's nearest millisecond before rounding the visible label
+            // outwards. A shorter interval still needs one visible subtitle tick.
+            let start_ms = (gap.start * 1000.0).round();
+            let end_ms = (gap.end * 1000.0).round().max(start_ms + 1.);
+            let (start, end) = (start_ms / 1000.0, end_ms / 1000.0);
+            if let Some((_, previous_end)) = ranges.last_mut()
+                && start <= *previous_end
             {
-                *end = end.max(gap.end);
+                *previous_end = previous_end.max(end);
             } else {
-                ranges.push((gap.start, gap.end));
+                ranges.push((start, end));
             }
         }
 
@@ -73,7 +82,7 @@ impl Transcript {
             for &index in &markers {
                 let gap = &mut ordered[index];
                 gap.text =
-                    locale.transcription_gap(&clock(gap.start.floor()), &clock(gap.end.ceil()));
+                    locale.transcription_gap(&clock(gap.start.floor())?, &clock(gap.end.ceil())?);
             }
             render(name, language, &ordered, &markers).map(Arc::new)
         };
@@ -84,15 +93,15 @@ impl Transcript {
     }
 }
 
-fn clock(seconds: f64) -> String {
-    let time = Duration::from_secs_f64(seconds).as_secs();
+fn clock(seconds: f64) -> anyhow::Result<String> {
+    let time = Duration::try_from_secs_f64(seconds)?.as_secs();
     let minutes = time / 60 % 60;
     let seconds = time % 60;
-    if time >= 3600 {
+    Ok(if time >= 3600 {
         format!("{}:{minutes:02}:{seconds:02}", time / 3600)
     } else {
         format!("{minutes:02}:{seconds:02}")
-    }
+    })
 }
 
 pub struct RenderedTranscript {
@@ -281,6 +290,42 @@ mod tests {
                     .contains(&format!("00:01:02,000 --> 00:01:05,000\n{marker}"))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn gap_labels_match_subtitle_rounding_and_remain_visible_at_hour_boundaries()
+    -> anyhow::Result<()> {
+        let gap = |start, end| tafrigh::RecognitionGap {
+            index: 1,
+            start,
+            end,
+            resend: true,
+        };
+        let result = Transcript::finish(
+            "lesson",
+            "ar",
+            tafrigh::Transcription {
+                speech_duration: Duration::from_secs(60),
+                unresolved_duration: Duration::from_secs(5),
+                gaps: vec![
+                    gap(59.999_625, 62.000_25),
+                    gap(3599.75, 3600.25),
+                    gap(3725., 3725.000_25),
+                ],
+                segments: vec![
+                    Segment::new(63., 64., "middle"),
+                    Segment::new(3601., 3725., "end"),
+                ],
+            },
+        )?
+        .localized(Locale::En);
+        assert_eq!(result.cues.len(), 5);
+        assert_eq!(result.cues[0].text, "[Untranscribed 01:00–01:02]");
+        assert_eq!(result.cues[2].text, "[Untranscribed 59:59–1:00:01]");
+        assert_eq!(result.cues[4].text, "[Untranscribed 1:02:05–1:02:06]");
+        assert_eq!(result.cues[4].start, "01:02:05,000");
+        assert_eq!(result.cues[4].end, "01:02:05,001");
         Ok(())
     }
 }

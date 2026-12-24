@@ -6,7 +6,7 @@ The homepage opens the transcription tool. Each tool has a [worked example](src/
 
 Play and search a transcript, compare recognized text with the original PDF or image, or review diacritized text beside its source. Results stay read-only and can be reopened with the job link. Audio playback uses the file in the current tab. After a reload the transcript remains available without playback, and OCR previews need the original file selected again.
 
-When Wit leaves a small part of a recording unfinished, the transcript, copied text and downloads mark each missing interval. A job fails if no confirmed text survives an unfinished response, three consecutive speech chunks fail, or more than 20% of detected speech is unresolved. MP3 files are checked locally for decoding errors before transcription. If the check fails, export a fresh copy from the original recording.
+When Wit leaves a small part of a recording unfinished, the transcript, copied text and downloads mark each missing interval. A job fails if no confirmed text survives an unfinished response, three consecutive speech chunks fail without returning any confirmed text, or more than 20% of detected speech is unresolved. MP3 files are checked locally for decoding errors before transcription. If the check fails, export a fresh copy from the original recording.
 
 ## Run locally
 

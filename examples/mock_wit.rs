@@ -10,14 +10,15 @@
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-#[path = "../tests/support/unfinished.rs"]
-mod unfinished;
 use std::time::Duration;
 
 use anyhow::Context;
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+#[path = "../tests/support/unfinished.rs"]
+mod unfinished;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

@@ -67,6 +67,7 @@ pub struct Setup<'a> {
     pub limits: Limits,
     /// Longest decoded audio a job may have.
     pub max_duration: Duration,
+    pub configure_wit: fn(&mut WitConfig),
 }
 
 impl Default for Setup<'_> {
@@ -75,6 +76,7 @@ impl Default for Setup<'_> {
             languages: &[ARABIC],
             limits: transcription::limits(),
             max_duration: MAX_DURATION,
+            configure_wit: |_| {},
         }
     }
 }
@@ -139,6 +141,7 @@ impl TestApp {
             wit_config.retry_base_delay = Duration::from_millis(5);
             wit_config.retry_max_delay = Duration::from_millis(20);
             wit_config.request_timeout = Duration::from_secs(5);
+            (setup.configure_wit)(&mut wit_config);
             configured.push((code.to_owned(), wit_config));
         }
         // Both tools run in the same slots, as on the site.

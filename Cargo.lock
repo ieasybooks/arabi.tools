@@ -3020,7 +3020,7 @@ dependencies = [
 [[package]]
 name = "tafrigh"
 version = "0.7.1"
-source = "git+https://github.com/ieasybooks/tafrigh-rs?rev=2dde368f2c8b9db55eee5411ad799aca65d7fecf#2dde368f2c8b9db55eee5411ad799aca65d7fecf"
+source = "git+https://github.com/ieasybooks/tafrigh-rs?rev=e8caf2a4eee6d959b62b34b6cbd7bb961e814cb5#e8caf2a4eee6d959b62b34b6cbd7bb961e814cb5"
 dependencies = [
  "async-trait",
  "csv",
@@ -3040,7 +3040,7 @@ dependencies = [
 [[package]]
 name = "tafrigh-wit"
 version = "0.7.1"
-source = "git+https://github.com/ieasybooks/tafrigh-rs?rev=2dde368f2c8b9db55eee5411ad799aca65d7fecf#2dde368f2c8b9db55eee5411ad799aca65d7fecf"
+source = "git+https://github.com/ieasybooks/tafrigh-rs?rev=e8caf2a4eee6d959b62b34b6cbd7bb961e814cb5#e8caf2a4eee6d959b62b34b6cbd7bb961e814cb5"
 dependencies = [
  "async-trait",
  "futures",

@@ -39,6 +39,9 @@ impl CheckedAudio {
         limit: Duration,
         cancellation: &CancellationToken,
     ) -> anyhow::Result<()> {
+        if cancellation.is_cancelled() {
+            return Err(tafrigh::Error::Cancelled.into());
+        }
         if !self.mp3 {
             return Ok(());
         }
@@ -49,39 +52,60 @@ impl CheckedAudio {
             .arg(SAMPLE_RATE.to_string())
             .args(["-f", "s16le", "-"])
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let bytes = u64::try_from(limit.as_nanos() * u128::from(SAMPLE_RATE) * 2 / 1_000_000_000)?;
-        let mut pcm = child
-            .stdout
-            .take()
-            .context("missing ffmpeg output")?
-            .take(bytes + 1);
-        let decode = async {
+        check_decode(&mut child, limit, cancellation).await
+    }
+}
+
+async fn check_decode(
+    child: &mut tokio::process::Child,
+    limit: Duration,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<()> {
+    let bytes = u64::try_from(limit.as_nanos() * u128::from(SAMPLE_RATE) * 2 / 1_000_000_000)?;
+    let mut pcm = child
+        .stdout
+        .take()
+        .context("missing ffmpeg output")?
+        .take(bytes + 1);
+    let mut errors = child.stderr.take().context("missing ffmpeg diagnostics")?;
+    let decode = async {
+        // FFmpeg 6 can stop at a damaged frame with a successful exit code.
+        // With -loglevel error a single diagnostic byte is enough to reject it.
+        let check_errors = async {
+            ensure!(errors.read(&mut [0]).await? == 0, DamagedRecording);
+            Ok::<_, anyhow::Error>(())
+        };
+        let check_audio = async {
             let decoded = tokio::io::copy(&mut pcm, &mut tokio::io::sink()).await?;
             ensure!(
                 decoded <= bytes,
                 "decoded audio exceeds the {limit:?} duration limit"
             );
-            ensure!(
-                child.wait().await?.success() && decoded > 0,
-                DamagedRecording
-            );
-            Ok(())
+            Ok::<_, anyhow::Error>(decoded)
         };
-        let result = tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(tafrigh::Error::Cancelled.into()),
-            () = tokio::time::sleep(DECODE_TIMEOUT) => Err(anyhow::anyhow!("MP3 check timed out")),
-            result = decode => result,
-        };
-        if result.is_err() && child.try_wait()?.is_none() {
-            child.kill().await?;
-        }
-        result
+        let ((), decoded) = tokio::try_join!(check_errors, check_audio)?;
+        let status = child.wait().await?;
+        ensure!(status.code().is_some(), "ffmpeg was interrupted");
+        ensure!(status.success() && decoded > 0, DamagedRecording);
+        Ok(())
+    };
+    let result = tokio::select! {
+        biased;
+        () = cancellation.cancelled() => Err(tafrigh::Error::Cancelled.into()),
+        () = tokio::time::sleep(DECODE_TIMEOUT) => Err(anyhow::anyhow!("MP3 check timed out")),
+        result = decode => result,
+    };
+    if result.is_err()
+        && !matches!(child.try_wait(), Ok(Some(_)))
+        && let Err(error) = child.kill().await
+    {
+        tracing::warn!(%error, "could not stop MP3 decoder");
     }
+    result
 }
 
 /// Why an uploaded file was refused.
@@ -169,5 +193,64 @@ pub async fn check_audio(path: TempPath) -> Result<CheckedAudio, AudioProblem> {
             }
         }
         _ => Err(AudioProblem::Unreadable),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn decoder(command: &str) -> tokio::process::Child {
+        tokio::process::Command::new("sh")
+            .args(["-c", command])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn successful_exit_with_partial_pcm_and_a_decode_error_is_damage() {
+        let mut child = decoder("printf ab; printf 'private diagnostic' >&2");
+        let err = check_decode(&mut child, MAX_DURATION, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(err.is::<DamagedRecording>());
+        assert!(!format!("{err:#}").contains("private diagnostic"));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preflight_always_reaps_a_stalled_decoder_on_shutdown_or_timeout() {
+        for cancelled in [true, false] {
+            let mut child = decoder("exec sleep 60");
+            let stop = CancellationToken::new();
+            if cancelled {
+                stop.cancel();
+            }
+            let err = check_decode(&mut child, MAX_DURATION, &stop)
+                .await
+                .unwrap_err();
+            if cancelled {
+                assert!(matches!(
+                    err.downcast_ref::<tafrigh::Error>(),
+                    Some(tafrigh::Error::Cancelled)
+                ));
+            } else {
+                assert!(err.to_string().contains("timed out"));
+            }
+            assert!(child.try_wait().unwrap().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_decoder_does_not_blame_the_recording() {
+        let mut child = decoder("kill -TERM $$");
+        let err = check_decode(&mut child, MAX_DURATION, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(!err.is::<DamagedRecording>());
+        assert!(err.to_string().contains("interrupted"));
     }
 }

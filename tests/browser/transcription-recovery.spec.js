@@ -26,6 +26,16 @@ for (const [locale, warning, marker, damaged] of [
     const gap = result.locator(".cue-text").filter({ hasText: marker });
     await expect(gap).toHaveCount(1);
     const gapText = await gap.textContent();
+    await page.setViewportSize({ width: 320, height: 760 });
+    await expect(result.locator(".partial-warning")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await result.locator(".download-menu summary").click();
+    for (const label of locale === "ar"
+      ? ["تنزيل النص الجزئي (TXT)", "تنزيل الترجمة الجزئية (SRT)"]
+      : ["Download partial text (.txt)", "Download partial subtitles (.srt)"]) {
+      await expect(result.getByRole("link", { name: label, exact: true })).toBeVisible();
+    }
+    await result.locator(".download-menu summary").click();
     const path = `/transcribe/jobs/${await result.getAttribute("data-job-id")}`;
     const txt = await page.request.get(`${path}/transcript.txt`);
     const srt = await page.request.get(`${path}/transcript.srt`);
