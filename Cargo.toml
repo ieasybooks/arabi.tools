@@ -19,8 +19,8 @@ pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfi
 rand = "0.10.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tafrigh = "0.7.1"
-tafrigh-wit = "0.7.1"
+tafrigh = { git = "https://github.com/ieasybooks/tafrigh-rs", rev = "2dde368f2c8b9db55eee5411ad799aca65d7fecf" }
+tafrigh-wit = { git = "https://github.com/ieasybooks/tafrigh-rs", rev = "2dde368f2c8b9db55eee5411ad799aca65d7fecf" }
 tahweel = "0.2.1"
 tahweel-drive = "0.2.1"
 tashkeel = "=0.1.1"

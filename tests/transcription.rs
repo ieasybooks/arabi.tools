@@ -1,6 +1,8 @@
 #[path = "support/runtime.rs"]
 mod runtime;
 mod support;
+#[path = "support/unfinished.rs"]
+mod unfinished;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
@@ -1397,4 +1399,167 @@ async fn workspace_observer_reports_a_dropped_upload() -> anyhow::Result<()> {
     .await;
     app.stop().await?;
     result
+}
+
+#[tokio::test]
+async fn damaged_mp3_with_valid_metadata_fails_before_any_wit_upload() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let mut damaged = MP3.to_vec();
+    // Break the sync word in the middle of speech.mp3, after the metadata and first frames.
+    assert_eq!(&damaged[16_424..16_426], &[0xff, 0xf3]);
+    damaged[16_424..16_426].fill(0);
+    let upload = app.reserve().await?;
+    let reply = json_reply(
+        app.upload(&upload, "disguised.m4a", &damaged, None).await?,
+        StatusCode::OK,
+    )
+    .await?;
+    let job = reply["next"].as_str().context("missing job URL")?;
+    assert!(matches!(
+        app.wait_until_finished(job).await?,
+        Status::Failed
+    ));
+    for (locale, message) in [
+        ("ar", "أعد تصديره من المصدر"),
+        ("en", "Export it again from the original source"),
+    ] {
+        let page = app
+            .client
+            .get(app.url(job))
+            .header("cookie", format!("lang={locale}"))
+            .send()
+            .await?
+            .text()
+            .await?;
+        assert!(page.contains(message), "{page}");
+        assert!(!page.contains("ffmpeg"));
+    }
+    assert_missing_downloads(&app, job).await?;
+    assert!(
+        app.wit
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.url.path() != "/dictation")
+    );
+    app.stop().await
+}
+
+#[tokio::test]
+async fn unfinished_wit_output_is_marked_on_the_page_and_in_both_downloads() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let app = TestApp::start().await?;
+    app.wit.verify().await;
+    app.wit.reset().await;
+    let first = AtomicBool::new(true);
+    Mock::given(method("POST"))
+        .and(path("/dictation"))
+        .respond_with(move |request: &wiremock::Request| {
+            if first.swap(false, Ordering::SeqCst) || request.body.starts_with(b"RIFF") {
+                return unfinished::unfinished(request);
+            }
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"type":"FINAL_TRANSCRIPTION","text":"other"}))
+        })
+        .mount(&app.wit)
+        .await;
+    let upload = app.reserve().await?;
+    let reply = json_reply(
+        app.upload(&upload, "lesson.mp3", MP3, None).await?,
+        StatusCode::OK,
+    )
+    .await?;
+    let job = reply["next"].as_str().context("missing job URL")?;
+    app.wait_until_done(job).await?;
+    for (locale, warning, marker, label) in [
+        ("ar", "التفريغ جزئي", "[لم يُفرّغ ", "تنزيل النص الجزئي"),
+        (
+            "en",
+            "Partial transcript",
+            "[Untranscribed ",
+            "Download partial text",
+        ),
+    ] {
+        let get = |path: &str| {
+            app.client
+                .get(app.url(path))
+                .header("cookie", format!("lang={locale}"))
+        };
+        let page = get(job).send().await?.text().await?;
+        assert!(page.contains(warning) && page.contains(label), "{page}");
+        assert!(page.contains("data-state=\"partial\""));
+        assert!(!page.contains("do not publish"));
+        let mut bodies = Vec::new();
+        for extension in ["txt", "srt"] {
+            let response = get(&format!("{job}/transcript.{extension}"))
+                .send()
+                .await?
+                .error_for_status()?;
+            assert!(
+                response.headers()["content-disposition"]
+                    .to_str()?
+                    .contains(&format!("lesson-partial.{extension}"))
+            );
+            let body = response.text().await?;
+            assert!(!body.contains("do not publish"));
+            assert_eq!(body.matches(marker).count(), 1, "{body}");
+            assert_eq!(body.matches("kept").count(), 1);
+            assert_eq!(body.matches("other").count(), 3);
+            bodies.push(body);
+        }
+        let marker_line = bodies[0]
+            .lines()
+            .find(|line| line.starts_with(marker))
+            .unwrap();
+        assert!(page.contains(marker_line));
+        let srt = &bodies[1];
+        let mut previous = 0;
+        let mut lines = Vec::new();
+        for cue in srt.trim().split("\n\n") {
+            let mut block = cue.lines();
+            let (start, end) = block.nth(1).unwrap().split_once(" --> ").unwrap();
+            let (start, end) = (timestamp_millis(start)?, timestamp_millis(end)?);
+            assert!(start >= previous && end > start);
+            let line = block.next().unwrap();
+            if line == marker_line {
+                assert_eq!(end - start, 250);
+            }
+            lines.push(line);
+            previous = end;
+        }
+        assert_eq!(lines, bodies[0].lines().collect::<Vec<_>>());
+    }
+    assert_eq!(app.wit.received_requests().await.unwrap().len(), 5);
+    app.stop().await
+}
+
+#[tokio::test]
+async fn persistent_unfinished_responses_do_not_publish_a_transcript() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    app.wit.verify().await;
+    app.wit.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/dictation"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "type":"PARTIAL_TRANSCRIPTION", "text":"do not publish"
+        })))
+        .mount(&app.wit)
+        .await;
+    let upload = app.reserve().await?;
+    let reply = json_reply(
+        app.upload(&upload, "lesson.mp3", MP3, None).await?,
+        StatusCode::OK,
+    )
+    .await?;
+    let job = reply["next"].as_str().context("missing job URL")?;
+    assert!(matches!(
+        app.wait_until_finished(job).await?,
+        Status::Failed
+    ));
+    assert_missing_downloads(&app, job).await?;
+    let id = job.rsplit('/').next().unwrap().parse()?;
+    let cause = app.transcription.queue.failure(&id).unwrap().to_string();
+    assert!(cause.contains("three consecutive chunks failed"), "{cause}");
+    app.stop().await
 }

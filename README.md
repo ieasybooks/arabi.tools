@@ -6,6 +6,8 @@ The homepage opens the transcription tool. Each tool has a [worked example](src/
 
 Play and search a transcript, compare recognized text with the original PDF or image, or review diacritized text beside its source. Results stay read-only and can be reopened with the job link. Audio playback uses the file in the current tab. After a reload the transcript remains available without playback, and OCR previews need the original file selected again.
 
+When Wit leaves a small part of a recording unfinished, the transcript, copied text and downloads mark each missing interval. A job fails if no confirmed text survives an unfinished response, three consecutive speech chunks fail, or more than 20% of detected speech is unresolved. MP3 files are checked locally for decoding errors before transcription. If the check fails, export a fresh copy from the original recording.
+
 ## Run locally
 
 Install the pinned Rust toolchain and development tools with `mise install`, set `WIT_TOKENS_AR` to one or more comma-separated Wit tokens, then run `topcoat dev` and open `http://127.0.0.1:3000`. Topcoat builds the app and its assets; `ffmpeg` (built with libopus, as Wit receives Opus audio) and `ffprobe` must be on `PATH`.

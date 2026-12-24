@@ -3020,8 +3020,7 @@ dependencies = [
 [[package]]
 name = "tafrigh"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd4c08ef9bfe0996c6c567db47fc5ea7b455ab9b946dd55785c090e221572502"
+source = "git+https://github.com/ieasybooks/tafrigh-rs?rev=2dde368f2c8b9db55eee5411ad799aca65d7fecf#2dde368f2c8b9db55eee5411ad799aca65d7fecf"
 dependencies = [
  "async-trait",
  "csv",
@@ -3041,8 +3040,7 @@ dependencies = [
 [[package]]
 name = "tafrigh-wit"
 version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "064ee156dbade8378bac6db847e015f08759bd3c4b7c32966804de91cc85291c"
+source = "git+https://github.com/ieasybooks/tafrigh-rs?rev=2dde368f2c8b9db55eee5411ad799aca65d7fecf#2dde368f2c8b9db55eee5411ad799aca65d7fecf"
 dependencies = [
  "async-trait",
  "futures",

@@ -1,0 +1,50 @@
+import { readFile } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import { allowClipboard, baseURL, openTranscript, speech } from "./review-helpers.js";
+
+for (const [locale, warning, marker, damaged] of [
+  ["ar", "التفريغ جزئي", "[لم يُفرّغ ", "أعد تصديره من المصدر"],
+  ["en", "Partial transcript", "[Untranscribed ", "Export it again from the original source"],
+]) {
+  test(`partial transcript, clipboard and downloads agree in ${locale}`, async ({ page, context, browserName }) => {
+    await allowClipboard(context, browserName);
+    await context.addCookies([{ name: "lang", value: locale, url: baseURL }]);
+    await page.goto("/transcribe");
+    const mock = await page.request.post("http://127.0.0.1:9804/test/unfinished");
+    expect(mock.ok()).toBe(true);
+    await page.locator("[name=file]").setInputFiles(speech);
+    await page.locator("form:has([name=file]) [type=submit]").first().click();
+    const result = page.locator('[data-result="transcript"]');
+    await expect(result.locator(".partial-warning")).toBeVisible({ timeout: 60_000 });
+    await expect(result.locator(".partial-warning")).toContainText(warning);
+    await expect(result).not.toContainText("do not publish");
+    const gap = result.locator(".cue-text").filter({ hasText: marker });
+    await expect(gap).toHaveCount(1);
+    const gapText = await gap.textContent();
+    const path = `/transcribe/jobs/${await result.getAttribute("data-job-id")}`;
+    const txt = await page.request.get(`${path}/transcript.txt`);
+    const srt = await page.request.get(`${path}/transcript.srt`);
+    expect(txt.headers()["content-disposition"]).toContain("speech-partial.txt");
+    expect(srt.headers()["content-disposition"]).toContain("speech-partial.srt");
+    expect(await srt.text()).toContain(gapText);
+    expect(await txt.text()).toContain(gapText);
+    await result.locator("[data-copy-all]").click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await txt.text());
+    await openTranscript(page, path, locale);
+    await expect(page.locator(".job .status")).toContainText(warning);
+    await expect(gap).toHaveText(gapText);
+    await openTranscript(page, path, locale === "ar" ? "en" : "ar");
+    await expect(result.locator(".cue-text").filter({ hasText: locale === "ar" ? "[Untranscribed " : "[لم يُفرّغ " })).toHaveCount(1);
+  });
+
+  test(`damaged MP3 explains how to retry in ${locale}`, async ({ page, context }) => {
+    await context.addCookies([{ name: "lang", value: locale, url: baseURL }]);
+    await page.goto("/transcribe");
+    const buffer = await readFile(speech);
+    buffer.fill(0, 16424, 16426);
+    await page.locator("[name=file]").setInputFiles({ name: "damaged.mp3", mimeType: "audio/mpeg", buffer });
+    await page.locator("form:has([name=file]) [type=submit]").first().click();
+    await expect(page.locator(".submission-status")).toContainText(damaged);
+    await expect(page.locator('[data-result="transcript"]')).toHaveCount(0);
+  });
+}
