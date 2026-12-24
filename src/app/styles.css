@@ -699,6 +699,10 @@ progress::-moz-progress-bar {
   color: var(--green);
 }
 
+.job[data-state="partial"] .job-icon {
+  color: var(--warning);
+}
+
 .job[data-state="failed"] .job-icon,
 .job[data-state="failed"] .status {
   color: var(--danger);

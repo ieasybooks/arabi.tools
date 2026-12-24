@@ -9,12 +9,16 @@
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+#[path = "../tests/support/unfinished.rs"]
+mod unfinished;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,12 +42,26 @@ async fn main() -> anyhow::Result<()> {
         ])))
         .mount(&server)
         .await;
-    // Each request receives a different cue, with a repeated search word. These
-    // are deterministic UI fixtures, independent of the uploaded speech language.
+    let scenario = Arc::new(Mutex::new(None));
+    for method_name in ["POST", "DELETE"] {
+        let control = Arc::clone(&scenario);
+        Mock::given(method(method_name))
+            .and(path("/test/unfinished"))
+            .respond_with(move |_: &Request| {
+                *control.lock().unwrap() =
+                    (method_name == "POST").then(unfinished::Unfinished::default);
+                ResponseTemplate::new(204)
+            })
+            .mount(&server)
+            .await;
+    }
     let requests = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/dictation"))
-        .respond_with(move |_: &Request| {
+        .respond_with(move |request: &Request| {
+            if let Some(reply) = scenario.lock().unwrap().as_ref().and_then(|s| s.response(request)) {
+                return reply;
+            }
             let samples = [
                 "مرحبا بالعالم كِتَاب مُدَر\u{0650}\u{0651}س كتاب",
                 "مـدرسة عـَلَم أمل إمل آمل كتاب",

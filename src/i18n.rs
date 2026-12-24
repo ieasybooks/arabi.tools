@@ -96,6 +96,13 @@ impl Locale {
         }
     }
 
+    pub fn transcription_gap(self, start: &str, end: &str) -> String {
+        match self {
+            Self::Ar => format!("[لم يُفرّغ {start}–{end}]"),
+            Self::En => format!("[Untranscribed {start}–{end}]"),
+        }
+    }
+
     pub fn audio_problem(self, problem: AudioProblem) -> String {
         let text = &self.text().transcription;
         match problem {
@@ -525,6 +532,10 @@ pub struct TranscriptionText {
     pub running: &'static str,
     pub done: &'static str,
     pub download_text: &'static str,
+    pub partial: &'static str,
+    pub partial_text: &'static str,
+    pub partial_srt: &'static str,
+    pub damaged: &'static str,
     pub download_srt: &'static str,
     pub no_speech: &'static str,
     pub failed: &'static str,
@@ -871,6 +882,10 @@ static AR: Text = Text {
         reserved: "ننتظر وصول الملف…",
         running: "جارٍ التفريغ…",
         done: "اكتمل التفريغ.",
+        partial: "التفريغ جزئي. حدّدنا أوقات المقاطع التي تعذّر تفريغها في النص وملفات التنزيل.",
+        partial_text: "تنزيل النص الجزئي (TXT)",
+        partial_srt: "تنزيل الترجمة الجزئية (SRT)",
+        damaged: "تعذّرت قراءة التسجيل بالكامل. أعد تصديره من المصدر بصيغة MP3 أو M4A وارفعه مرة أخرى.",
         download_text: "تنزيل النص (TXT)",
         download_srt: "تنزيل الترجمة (SRT)",
         no_speech: "لم نجد كلامًا في هذا التسجيل.",
@@ -1151,6 +1166,10 @@ static EN: Text = Text {
         reserved: "Waiting for your file…",
         running: "Transcribing…",
         done: "Transcription complete.",
+        partial: "Partial transcript. Missing sections are marked with timestamps in the transcript and downloads.",
+        partial_text: "Download partial text (.txt)",
+        partial_srt: "Download partial subtitles (.srt)",
+        damaged: "We couldn't read the entire recording. Export it again from the original source as MP3 or M4A and upload the new file.",
         download_text: "Download text (.txt)",
         download_srt: "Download subtitles (.srt)",
         no_speech: "We didn't find any speech in this recording.",
