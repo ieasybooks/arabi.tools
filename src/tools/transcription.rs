@@ -353,12 +353,13 @@ mod tests {
 
     impl Gate {
         fn block(self) {
-            self.entered.send(()).unwrap();
-            self.resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            if self.entered.send(()).is_ok() {
+                let _ = self.resume.recv_timeout(Duration::from_secs(10));
+            }
         }
     }
 
-    // Hold tafrigh's blocking producer during startup or after its first decoded event.
+    // Hold the blocking producer during startup or while the session is being destroyed.
     struct GatedSegmenter {
         gate: Mutex<Option<Gate>>,
         stop: Stop,
@@ -371,26 +372,24 @@ mod tests {
                 gate.block();
                 return Err(tafrigh::Error::Cancelled);
             }
-            Ok(Box::new(GatedSession {
-                gate: Some(gate),
-                first: true,
-            }))
+            Ok(Box::new(GatedSession(Some(gate))))
         }
     }
 
-    struct GatedSession {
-        gate: Option<Gate>,
-        first: bool,
+    struct GatedSession(Option<Gate>);
+
+    impl Drop for GatedSession {
+        fn drop(&mut self) {
+            // The cutoff can close the decoder before a second push.
+            if let Some(gate) = self.0.take() {
+                gate.block();
+            }
+        }
     }
 
     impl SegmentationSession for GatedSession {
         fn push(&mut self, _: &[f32], _: &mut Vec<SpeechSpan>) -> tafrigh::Result<()> {
-            if self.first {
-                self.first = false;
-                return Ok(());
-            }
-            self.gate.take().unwrap().block();
-            Err(tafrigh::Error::Cancelled)
+            Ok(())
         }
 
         fn finish(&mut self, _: &mut Vec<SpeechSpan>) -> tafrigh::Result<()> {
