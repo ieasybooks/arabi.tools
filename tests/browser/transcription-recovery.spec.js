@@ -2,6 +2,11 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { allowClipboard, baseURL, openTranscript, speech } from "./review-helpers.js";
 
+const scenario = "http://127.0.0.1:9804/test/unfinished";
+test.afterEach(async ({ request }) => {
+  expect((await request.delete(scenario)).ok()).toBe(true);
+});
+
 for (const [locale, warning, marker, damaged] of [
   ["ar", "التفريغ جزئي", "[لم يُفرّغ ", "أعد تصديره من المصدر"],
   ["en", "Partial transcript", "[Untranscribed ", "Export it again from the original source"],
@@ -10,7 +15,7 @@ for (const [locale, warning, marker, damaged] of [
     await allowClipboard(context, browserName);
     await context.addCookies([{ name: "lang", value: locale, url: baseURL }]);
     await page.goto("/transcribe");
-    const mock = await page.request.post("http://127.0.0.1:9804/test/unfinished");
+    const mock = await page.request.post(scenario);
     expect(mock.ok()).toBe(true);
     await page.locator("[name=file]").setInputFiles(speech);
     await page.locator("form:has([name=file]) [type=submit]").first().click();
@@ -41,10 +46,14 @@ for (const [locale, warning, marker, damaged] of [
     await context.addCookies([{ name: "lang", value: locale, url: baseURL }]);
     await page.goto("/transcribe");
     const buffer = await readFile(speech);
+    // Break a middle frame while leaving probe metadata intact.
+    expect(buffer.readUInt16BE(16424)).toBe(0xfff3);
     buffer.fill(0, 16424, 16426);
     await page.locator("[name=file]").setInputFiles({ name: "damaged.mp3", mimeType: "audio/mpeg", buffer });
     await page.locator("form:has([name=file]) [type=submit]").first().click();
-    await expect(page.locator(".submission-status")).toContainText(damaged);
+    const problem = page.locator("form:has([name=file]) .error");
+    await expect(problem).toBeVisible();
+    await expect(problem).toContainText(damaged);
     await expect(page.locator('[data-result="transcript"]')).toHaveCount(0);
   });
 }

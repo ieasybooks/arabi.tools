@@ -1,6 +1,9 @@
 //! Audio transcription with Wit, through tafrigh.
 
 mod audio;
+mod output;
+
+pub use output::{Cue, RenderedTranscript, Transcript};
 
 pub(crate) use audio::DamagedRecording;
 pub use audio::{AudioProblem, CheckedAudio, check_audio};
@@ -9,17 +12,15 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{Context, bail};
 use tafrigh::audio::Decoder;
-use tafrigh::output::{BuiltinFormat, OutputWriter};
 use tafrigh::segment::silero::{SileroConfig, SileroSegmenter};
 use tafrigh::segment::{SegmentationSession, Segmenter};
-use tafrigh::{ChunkOptions, ChunkedTranscriber, Segment, TranscribeEvent};
+use tafrigh::{ChunkOptions, ChunkedTranscriber, TranscribeEvent};
 use tafrigh_wit::{WitConfig, WitRecognizer};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::i18n::Locale;
 use crate::queue::{Queue, Rejection, Slots, Upload};
 
 pub use super::{KEEP_FINISHED, MAX_UPLOAD_BYTES, limits};
@@ -44,110 +45,6 @@ pub struct Language {
     segmenter: Arc<dyn Segmenter>,
     recognizer: Arc<WitRecognizer>,
     max_duration: Duration,
-}
-
-/// A complete transcript shares one rendering across both site languages.
-/// Partial downloads use the viewer's language for their gap markers.
-pub enum Transcript {
-    Complete(Arc<RenderedTranscript>),
-    Partial {
-        ar: Arc<RenderedTranscript>,
-        en: Arc<RenderedTranscript>,
-    },
-}
-
-impl Transcript {
-    pub(crate) fn localized(&self, locale: Locale) -> Arc<RenderedTranscript> {
-        Arc::clone(match self {
-            Self::Complete(result) => result,
-            Self::Partial { ar, en } => match locale {
-                Locale::Ar => ar,
-                Locale::En => en,
-            },
-        })
-    }
-
-    fn finish(
-        name: String,
-        language: String,
-        mut result: tafrigh::Transcription,
-    ) -> anyhow::Result<Self> {
-        if result.gaps.is_empty() {
-            return Ok(Self::Complete(Arc::new(render(
-                name,
-                language,
-                &result.segments,
-            )?)));
-        }
-        ensure!(
-            result.segments.iter().any(|s| !s.text.trim().is_empty()),
-            "no confirmed speech after unfinished responses"
-        );
-        ensure!(
-            result.unresolved_duration * 5 <= result.speech_duration,
-            "more than 20% of detected speech unresolved"
-        );
-        let mut ranges: Vec<(f64, f64)> = Vec::new();
-        for gap in result.gaps {
-            if let Some((_, end)) = ranges.last_mut()
-                && gap.start <= *end
-            {
-                *end = end.max(gap.end);
-            } else {
-                ranges.push((gap.start, gap.end));
-            }
-        }
-        let confirmed = result.segments.len();
-        let mut localized = |locale: Locale| -> anyhow::Result<_> {
-            result.segments.truncate(confirmed);
-            result.segments.extend(ranges.iter().map(|&(start, end)| {
-                let label = locale.transcription_gap(&clock(start.floor()), &clock(end.ceil()));
-                Segment::new(start, end, label)
-            }));
-            let mut ordered = result.segments.clone();
-            ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
-            let mut rendered = render(name.clone(), language.clone(), &ordered)?;
-            rendered.partial = true;
-            Ok(Arc::new(rendered))
-        };
-        Ok(Self::Partial {
-            ar: localized(Locale::Ar)?,
-            en: localized(Locale::En)?,
-        })
-    }
-}
-
-fn clock(seconds: f64) -> String {
-    let time = Duration::from_secs_f64(seconds).as_secs();
-    let minutes = time / 60 % 60;
-    let seconds = time % 60;
-    if time >= 3600 {
-        format!("{}:{minutes:02}:{seconds:02}", time / 3600)
-    } else {
-        format!("{minutes:02}:{seconds:02}")
-    }
-}
-
-pub struct RenderedTranscript {
-    pub partial: bool,
-    /// Name for downloaded files, without an extension.
-    pub name: String,
-    /// Code of the language it is in, e.g. `ar`.
-    pub language: String,
-    /// Plain text, one segment per line.
-    pub text: String,
-    /// SRT subtitles.
-    pub srt: String,
-    /// The subtitles' cues, in order.
-    pub cues: Vec<Cue>,
-}
-
-/// One cue of the SRT subtitles: when it is said, and what.
-pub struct Cue {
-    /// SRT timestamps, such as `00:01:02,500`.
-    pub start: String,
-    pub end: String,
-    pub text: String,
 }
 
 impl Transcription {
@@ -259,38 +156,31 @@ impl Language {
                 audio.preflight(max_duration, &cancellation).await?;
                 let (transcriber, producer) = language.recording()?;
                 let tracker = Mutex::new(Tracker::default());
-                let exceeded = CancellationToken::new();
-                let outage = CancellationToken::new();
+                let stop = CancellationToken::new();
                 let report = |event: TranscribeEvent| {
-                    if exceeds_duration_limit(&event, max_duration) {
-                        exceeded.cancel();
-                        return;
-                    }
                     let mut tracker = tracker.lock().unwrap_or_else(PoisonError::into_inner);
-                    if tracker.failures.record(&event) {
-                        outage.cancel();
-                    }
-                    if let Some(percent) = tracker.update(&event) {
+                    if let Some(percent) = tracker.record(&event, max_duration, &stop) {
                         progress.set(percent);
                     }
                 };
                 let result = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => Err(tafrigh::Error::Cancelled),
-                    () = exceeded.cancelled() => Err(tafrigh::Error::Cancelled),
-                    () = outage.cancelled() => Err(tafrigh::Error::Cancelled),
+                    () = stop.cancelled() => Err(tafrigh::Error::Cancelled),
                     result = transcriber.transcribe_with_gaps(&audio.path, &report) => result,
                 };
                 // Dropping the transcription future stops Wit requests and closes the
                 // chunk channel. Do not release the file or slot until the producer exits.
                 drop(transcriber);
                 producer.closed().await;
-                // A final decoded event can arrive in the same poll as transcription completes.
-                ensure!(
-                    !exceeded.is_cancelled(),
-                    "decoded audio exceeds the {max_duration:?} duration limit"
-                );
-                ensure!(!outage.is_cancelled(), "three consecutive chunks failed");
+                // A cutoff can arrive in the same poll as the final result.
+                if let Some(error) = tracker
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cutoff
+                {
+                    return Err(error);
+                }
                 drop(audio);
                 let result = result.map_err(transcription_error)?;
                 tracing::info!(
@@ -299,7 +189,7 @@ impl Language {
                     unresolved_ms = result.unresolved_duration.as_millis(),
                     "transcription coverage"
                 );
-                Transcript::finish(name, language.code, result)
+                Transcript::finish(&name, &language.code, result)
             },
         )
     }
@@ -365,61 +255,11 @@ fn exceeds_duration_limit(event: &TranscribeEvent, max_duration: Duration) -> bo
     matches!(event, TranscribeEvent::Decoded { seconds } if *seconds > max_duration.as_secs_f64())
 }
 
-/// Writes the transcript files the site offers and reads them back.
-fn render(
-    name: String,
-    language: String,
-    segments: &[Segment],
-) -> anyhow::Result<RenderedTranscript> {
-    let dir = tempfile::tempdir()?;
-    let written = OutputWriter::new()
-        .formats([BuiltinFormat::Txt, BuiltinFormat::Srt])
-        .write(dir.path(), "transcript", segments)?;
-    let [text, srt] = written.files.as_slice() else {
-        bail!("expected a text and an SRT file, got {:?}", written.files);
-    };
-    let srt = std::fs::read_to_string(srt)?;
-    Ok(RenderedTranscript {
-        partial: false,
-        name,
-        language,
-        text: std::fs::read_to_string(text)?,
-        cues: cues(&srt, &written.segments)?,
-        srt,
-    })
-}
-
-/// Use tafrigh's exact SRT times and its compacted segments as cue boundaries.
-/// Blank lines in a recognized utterance are part of that cue.
-fn cues(mut srt: &str, segments: &[Segment]) -> anyhow::Result<Vec<Cue>> {
-    let mut cues = Vec::with_capacity(segments.len());
-    for segment in segments {
-        let (_, block) = srt.split_once('\n').context("missing SRT cue number")?;
-        let (times, body) = block.split_once('\n').context("missing SRT cue times")?;
-        let (start, end) = times.split_once(" --> ").context("invalid SRT cue times")?;
-        let text = segment.text.trim();
-        srt = body
-            .strip_prefix(text)
-            .and_then(|rest| rest.strip_prefix("\n\n"))
-            .context("SRT cue differs from its transcript segment")?;
-        cues.push(Cue {
-            start: start.to_owned(),
-            end: end.to_owned(),
-            text: text
-                .lines()
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-        });
-    }
-    ensure!(srt.is_empty(), "unexpected extra SRT cues");
-    Ok(cues)
-}
-
 /// Estimates a transcription's progress from tafrigh's events.
 #[derive(Debug, Default)]
 struct Tracker {
     failures: FailedChunks,
+    cutoff: Option<anyhow::Error>,
     duration: Option<f64>,
     decoded: f64,
     queued: usize,
@@ -429,6 +269,28 @@ struct Tracker {
 }
 
 impl Tracker {
+    fn record(
+        &mut self,
+        event: &TranscribeEvent,
+        limit: Duration,
+        stop: &CancellationToken,
+    ) -> Option<u8> {
+        if self.cutoff.is_some() {
+            return None;
+        }
+        self.cutoff = if exceeds_duration_limit(event, limit) {
+            Some(anyhow::anyhow!(
+                "decoded audio exceeds the {limit:?} duration limit"
+            ))
+        } else if self.failures.record(event) {
+            Some(anyhow::anyhow!("three consecutive chunks failed"))
+        } else {
+            return self.update(event);
+        };
+        stop.cancel();
+        None
+    }
+
     /// Takes in `event`; returns the new percentage when the estimate went up.
     #[allow(
         clippy::cast_possible_truncation,
@@ -610,48 +472,6 @@ mod tests {
     }
 
     #[test]
-    fn cues_match_the_srt_file() -> anyhow::Result<()> {
-        let segments = [
-            Segment::new(0.5, 2.25, "اللغة العربية من أوسع اللغات مفردات"),
-            Segment::new(2.25, 3.0, ""),
-            Segment::new(61.0, 3725.125, "وقد حفظت لنا كتب التراث كثيرا من شواهدها"),
-        ];
-        let transcript = render("lesson".to_owned(), "ar".to_owned(), &segments)?;
-        assert_eq!(
-            transcript.cues.len(),
-            transcript.srt.matches(" --> ").count()
-        );
-        for (number, cue) in (1..).zip(&transcript.cues) {
-            let block = format!("{number}\n{} --> {}\n{}\n", cue.start, cue.end, cue.text);
-            assert!(
-                transcript.srt.contains(&block),
-                "{block:?} in {:?}",
-                transcript.srt
-            );
-        }
-        let last = transcript.cues.last().unwrap();
-        assert_eq!(last.end, "01:02:05,125");
-        assert_eq!(last.text, "وقد حفظت لنا كتب التراث كثيرا من شواهدها");
-        Ok(())
-    }
-
-    #[test]
-    fn cues_preserve_words_after_blank_lines_inside_a_single_utterance() -> anyhow::Result<()> {
-        let segments = [
-            Segment::new(0.25, 1.5, "أولاً\n\nثم\nثانياً"),
-            Segment::new(1.5, 2.0, "أخيراً"),
-        ];
-        let transcript = render("lesson".into(), "ar".into(), &segments)?;
-        assert_eq!(transcript.text, "أولاً\n\nثم\nثانياً\nأخيراً\n");
-        assert!(transcript.srt.contains("أولاً\n\nثم\nثانياً\n\n2\n"));
-        assert_eq!(transcript.cues.len(), 2);
-        assert_eq!(transcript.cues[0].text, "أولاً ثم ثانياً");
-        assert_eq!(transcript.cues[1].start, "00:00:01,500");
-        assert_eq!(transcript.cues[1].text, "أخيراً");
-        Ok(())
-    }
-
-    #[test]
     fn only_decoded_audio_past_the_limit_triggers_the_cutoff() {
         for limit in [Duration::from_secs(2), MAX_DURATION] {
             let seconds = limit.as_secs_f64();
@@ -731,6 +551,14 @@ mod tests {
         let mut finish = |index: usize, missing: bool, empty: bool, resend: bool| {
             let start = f64::from(u32::try_from(index).unwrap());
             let end = start + 1.0;
+            if resend {
+                assert!(!chunks.record(&TranscribeEvent::ChunkRecognized {
+                    index,
+                    start,
+                    end,
+                    empty
+                }));
+            }
             if missing {
                 assert!(
                     !chunks.record(&TranscribeEvent::Unresolved(tafrigh::RecognitionGap {
@@ -741,12 +569,13 @@ mod tests {
                     }))
                 );
             }
-            chunks.record(&TranscribeEvent::ChunkRecognized {
-                index,
-                start,
-                end,
-                empty,
-            })
+            !resend
+                && chunks.record(&TranscribeEvent::ChunkRecognized {
+                    index,
+                    start,
+                    end,
+                    empty,
+                })
         };
         assert!(!finish(0, true, true, false));
         assert!(!finish(1, true, false, false));
@@ -757,54 +586,6 @@ mod tests {
         assert!(!finish(6, true, true, false));
         assert!(!finish(8, true, true, false));
         assert!(finish(7, true, true, false));
-    }
-
-    #[test]
-    fn exactly_twenty_percent_missing_is_allowed_with_confirmed_speech() -> anyhow::Result<()> {
-        let finish = |missing, segments| {
-            Transcript::finish(
-                "lesson".into(),
-                "ar".into(),
-                tafrigh::Transcription {
-                    speech_duration: Duration::from_secs(15),
-                    unresolved_duration: missing,
-                    gaps: vec![
-                        tafrigh::RecognitionGap {
-                            index: 1,
-                            start: 62.0,
-                            end: 63.0,
-                            resend: false,
-                        },
-                        tafrigh::RecognitionGap {
-                            index: 1,
-                            start: 63.0,
-                            end: 65.0,
-                            resend: false,
-                        },
-                    ],
-                    segments,
-                },
-            )
-        };
-        let words = vec![Segment::new(50.0, 62.0, "confirmed")];
-        assert!(finish(Duration::from_millis(3001), words.clone()).is_err());
-        assert!(finish(Duration::from_secs(3), vec![]).is_err());
-        let transcript = finish(Duration::from_secs(3), words)?;
-        for (locale, marker) in [
-            (Locale::Ar, "[لم يُفرّغ 01:02–01:05]"),
-            (Locale::En, "[Untranscribed 01:02–01:05]"),
-        ] {
-            let result = transcript.localized(locale);
-            assert_eq!(result.text, format!("confirmed\n{marker}\n"));
-            assert_eq!(result.cues.len(), 2);
-            assert_eq!(result.cues[1].text, marker);
-            assert!(
-                result
-                    .srt
-                    .contains(&format!("00:01:02,000 --> 00:01:05,000\n{marker}"))
-            );
-        }
-        Ok(())
     }
 
     #[test]

@@ -8,8 +8,8 @@
 //! The port defaults to 9876. Set `MOCK_WIT_DELAY_MS` on the first command to change the delay per chunk (default 1500 ms), for example `MOCK_WIT_DELAY_MS=5000`.
 
 use std::net::TcpListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 #[path = "../tests/support/unfinished.rs"]
 mod unfinished;
 use std::time::Duration;
@@ -41,24 +41,25 @@ async fn main() -> anyhow::Result<()> {
         ])))
         .mount(&server)
         .await;
-    // Each request receives a different cue, with a repeated search word. These
-    // are deterministic UI fixtures, independent of the uploaded speech language.
-    let next_unfinished = Arc::new(AtomicBool::new(false));
-    let arm = Arc::clone(&next_unfinished);
-    Mock::given(method("POST"))
-        .and(path("/test/unfinished"))
-        .respond_with(move |_: &Request| {
-            arm.store(true, Ordering::SeqCst);
-            ResponseTemplate::new(204)
-        })
-        .mount(&server)
-        .await;
+    let scenario = Arc::new(Mutex::new(None));
+    for method_name in ["POST", "DELETE"] {
+        let control = Arc::clone(&scenario);
+        Mock::given(method(method_name))
+            .and(path("/test/unfinished"))
+            .respond_with(move |_: &Request| {
+                *control.lock().unwrap() =
+                    (method_name == "POST").then(unfinished::Unfinished::default);
+                ResponseTemplate::new(204)
+            })
+            .mount(&server)
+            .await;
+    }
     let requests = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/dictation"))
         .respond_with(move |request: &Request| {
-            if next_unfinished.swap(false, Ordering::SeqCst) || request.body.starts_with(b"RIFF") {
-                return unfinished::unfinished(request);
+            if let Some(reply) = scenario.lock().unwrap().as_ref().and_then(|s| s.response(request)) {
+                return reply;
             }
             let samples = [
                 "مرحبا بالعالم كِتَاب مُدَر\u{0650}\u{0651}س كتاب",

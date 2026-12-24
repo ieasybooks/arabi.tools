@@ -93,13 +93,18 @@ async fn job_status(
 ) -> Result<impl View> {
     let text = &locale.text().transcription;
     let finished = status.is_finished();
+    let transcript = match &status {
+        Status::Done(result) => Some(result.localized(locale)),
+        _ => None,
+    };
+    let partial = transcript
+        .as_ref()
+        .is_some_and(|result| result.is_partial());
     let message = match &status {
         Status::Reserved => text.reserved.to_owned(),
         Status::Waiting { position } => locale.waiting(*position),
         Status::Running { .. } => text.running.to_owned(),
-        Status::Done(transcript) if matches!(**transcript, Transcript::Partial { .. }) => {
-            text.partial.to_owned()
-        }
+        Status::Done(_) if partial => text.partial.to_owned(),
         Status::Done(_) => text.done.to_owned(),
         Status::Failed => context::<Transcription>(cx)
             .queue
@@ -111,21 +116,16 @@ async fn job_status(
         Status::Cancelled(CancelReason::Unwatched) => text.cancelled_unwatched.to_owned(),
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.to_owned(),
     };
-    let (phase, state, state_icon) = match &status {
-        Status::Done(transcript) if matches!(**transcript, Transcript::Partial { .. }) => {
-            ("completed", "partial", Some(icons::WARNING))
-        }
-        _ => crate::workspace::job_state(&status),
+    let (phase, state, state_icon) = if partial {
+        ("completed", "partial", Some(icons::WARNING))
+    } else {
+        crate::workspace::job_state(&status)
     };
     let percent = match status {
         Status::Running { percent, .. } => Some(percent),
         _ => None,
     };
     let keep_open = matches!(status, Status::Waiting { .. } | Status::Running { .. });
-    let transcript = match status {
-        Status::Done(transcript) => Some(transcript.localized(locale)),
-        _ => None,
-    };
     Ok(view! {
         <div
             class="job"
@@ -205,7 +205,7 @@ async fn result(
     let text = &locale.text().transcription;
     let downloads = vec![
         DownloadLink {
-            label: if transcript.partial {
+            label: if transcript.is_partial() {
                 text.partial_text
             } else {
                 text.download_text
@@ -213,7 +213,7 @@ async fn result(
             href: href!(download_text, id: id.clone()).resolve(cx),
         },
         DownloadLink {
-            label: if transcript.partial {
+            label: if transcript.is_partial() {
                 text.partial_srt
             } else {
                 text.download_srt
@@ -238,7 +238,6 @@ pub(in crate::app::transcribe) async fn example(cx: &Cx, locale: Locale) -> Resu
     let text = &locale.text().transcription;
     let srt = include_str!("../../samples/fajr.srt");
     let transcript = Arc::new(RenderedTranscript {
-        partial: false,
         name: locale.text().desk.title.to_owned(),
         language: "ar".to_owned(),
         text: studio::TRANSCRIPT.to_owned(),
@@ -250,6 +249,7 @@ pub(in crate::app::transcribe) async fn example(cx: &Cx, locale: Locale) -> Resu
                 let mut lines = block.lines();
                 let (start, end) = lines.nth(1).unwrap().split_once(" --> ").unwrap();
                 crate::tools::transcription::Cue {
+                    gap: false,
                     start: start.to_owned(),
                     end: end.to_owned(),
                     text: lines.collect::<Vec<_>>().join(" "),
@@ -316,7 +316,7 @@ async fn reader(
                 example: example.then_some(studio::Tool::Audio),
                 downloads: downloads
             )
-            if embedded && transcript.partial {
+            if embedded && transcript.is_partial() {
                 <p class="keep-open partial-warning">
                     icon(data: icons::WARNING, size: 20)
                     <span>(text.partial)</span>
@@ -361,7 +361,11 @@ async fn reader(
                             <p
                                 class="cue-text"
                                 dir="auto"
-                                lang=(transcript.language.as_str())
+                                lang=(if cue.gap {
+                                    locale.code()
+                                } else {
+                                    transcript.language.as_str()
+                                })
                             >
                                 (cue.text.as_str())
                             </p>
@@ -507,7 +511,6 @@ mod review_tests {
     #[test]
     fn copy_preserves_txt_even_when_srt_cues_fold_lines() {
         let mut transcript = RenderedTranscript {
-            partial: false,
             name: "lesson".into(),
             language: "ar".into(),
             text: "كِتَاب\nhello & <b>\n".into(),
@@ -515,6 +518,7 @@ mod review_tests {
             cues: ["كِتَاب", "hello & <b>"]
                 .into_iter()
                 .map(|text| Cue {
+                    gap: false,
                     start: "00:00:00,000".into(),
                     end: "00:00:01,000".into(),
                     text: text.into(),
@@ -636,41 +640,38 @@ async fn save(field: &mut Field<'_>) -> Result<Option<TempPath>> {
 
 #[route(GET "./transcript.txt")]
 async fn download_text(cx: &Cx) -> Result<Download> {
-    let transcript = finished(cx)?;
-    let suffix = if transcript.partial { "-partial" } else { "" };
-    Ok(Download {
-        fallback_stem: if transcript.partial {
-            "transcript-partial"
-        } else {
-            "transcript"
-        },
-        file_name: format!("{}{suffix}.txt", transcript.name),
-        content_type: "text/plain; charset=utf-8",
-        body: transcript.text.clone().into_bytes(),
+    download(cx, "txt", "text/plain; charset=utf-8", |result| {
+        &result.text
     })
 }
 
 #[route(GET "./transcript.srt")]
 async fn download_srt(cx: &Cx) -> Result<Download> {
-    let transcript = finished(cx)?;
-    let suffix = if transcript.partial { "-partial" } else { "" };
-    Ok(Download {
-        fallback_stem: if transcript.partial {
-            "transcript-partial"
-        } else {
-            "transcript"
-        },
-        file_name: format!("{}{suffix}.srt", transcript.name),
-        content_type: "application/x-subrip; charset=utf-8",
-        body: transcript.srt.clone().into_bytes(),
+    download(cx, "srt", "application/x-subrip; charset=utf-8", |result| {
+        &result.srt
     })
 }
 
-fn finished(cx: &Cx) -> Result<Arc<RenderedTranscript>> {
-    let id = id(cx)?;
-    Ok(context::<Transcription>(cx)
+fn download(
+    cx: &Cx,
+    extension: &str,
+    content_type: &'static str,
+    body: fn(&RenderedTranscript) -> &str,
+) -> Result<Download> {
+    let result = context::<Transcription>(cx)
         .queue
-        .result(id)
+        .result(id(cx)?)
         .ok_or_not_found()?
-        .localized(Locale::of(cx)))
+        .localized(Locale::of(cx));
+    let (suffix, fallback_stem) = if result.is_partial() {
+        ("-partial", "transcript-partial")
+    } else {
+        ("", "transcript")
+    };
+    Ok(Download {
+        fallback_stem,
+        file_name: format!("{}{suffix}.{extension}", result.name),
+        content_type,
+        body: body(&result).as_bytes().to_owned(),
+    })
 }

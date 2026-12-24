@@ -77,8 +77,8 @@ impl CheckedAudio {
             () = tokio::time::sleep(DECODE_TIMEOUT) => Err(anyhow::anyhow!("MP3 check timed out")),
             result = decode => result,
         };
-        if result.is_err() {
-            let _ = child.kill().await;
+        if result.is_err() && child.try_wait()?.is_none() {
+            child.kill().await?;
         }
         result
     }

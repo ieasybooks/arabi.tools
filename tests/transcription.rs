@@ -5,7 +5,7 @@ mod support;
 mod unfinished;
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context;
 use arlang_tools::queue::{JobId, Limits, Status};
@@ -514,13 +514,6 @@ async fn decoded_audio_over_limit_fails_and_allows_retry() -> anyhow::Result<()>
         ..Setup::default()
     })
     .await?;
-    // Wit takes 30 s to reply, so the job only fails in time if it stops while decoding.
-    Mock::given(method("POST"))
-        .and(path("/dictation"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
-        .with_priority(1)
-        .mount(&app.wit)
-        .await;
     let upload = app.reserve().await?;
     // The short recording passes the upfront metadata check, but exceeds the decoded limit.
     let reply = json_reply(
@@ -529,14 +522,17 @@ async fn decoded_audio_over_limit_fails_and_allows_retry() -> anyhow::Result<()>
     )
     .await?;
     let job = reply["next"].as_str().context("missing job page URL")?;
-    let started = Instant::now();
     assert!(matches!(
         app.wait_until_finished(job).await?,
         Status::Failed
     ));
     assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "the job waited for Wit instead of stopping"
+        app.wit
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.url.path() != "/dictation")
     );
     let page = app
         .client
@@ -1448,16 +1444,15 @@ async fn damaged_mp3_with_valid_metadata_fails_before_any_wit_upload() -> anyhow
 
 #[tokio::test]
 async fn unfinished_wit_output_is_marked_on_the_page_and_in_both_downloads() -> anyhow::Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let app = TestApp::start().await?;
     app.wit.verify().await;
     app.wit.reset().await;
-    let first = AtomicBool::new(true);
+    let scenario = unfinished::Unfinished::default();
     Mock::given(method("POST"))
         .and(path("/dictation"))
         .respond_with(move |request: &wiremock::Request| {
-            if first.swap(false, Ordering::SeqCst) || request.body.starts_with(b"RIFF") {
-                return unfinished::unfinished(request);
+            if let Some(reply) = scenario.response(request) {
+                return reply;
             }
             ResponseTemplate::new(200)
                 .set_body_json(json!({"type":"FINAL_TRANSCRIPTION","text":"other"}))

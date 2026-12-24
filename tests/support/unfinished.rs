@@ -1,8 +1,23 @@
 //! A partial Opus response followed by a WAV retry that confirms all but the last 250 ms.
 use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
 use wiremock::{Request, ResponseTemplate};
 
-pub fn unfinished(request: &Request) -> ResponseTemplate {
+#[derive(Default)]
+pub struct Unfinished {
+    started: AtomicBool,
+}
+
+impl Unfinished {
+    pub fn response(&self, request: &Request) -> Option<ResponseTemplate> {
+        if self.started.swap(true, Ordering::SeqCst) && !request.body.starts_with(b"RIFF") {
+            return None;
+        }
+        Some(unfinished(request))
+    }
+}
+
+fn unfinished(request: &Request) -> ResponseTemplate {
     let partial = r#"{"type":"PARTIAL_TRANSCRIPTION","text":"do not publish"}"#;
     if request.body.starts_with(b"RIFF") {
         // PCM16 mono at 16 kHz, with a half-second pad on each side.
