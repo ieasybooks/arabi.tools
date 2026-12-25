@@ -209,7 +209,7 @@ pub(crate) async fn model_choice(
 ) -> Result<impl View> {
     let label = locale.text().workspace.model;
     Ok(view! {
-        <fieldset class="model-choice">
+        <fieldset class="model-choice" hidden=(models.len() == 1)>
             <legend class="visually-hidden">(label)</legend>
             <span class="model-choice-label" aria-hidden="true">(label)</span>
             for model in models {
@@ -218,6 +218,8 @@ pub(crate) async fn model_choice(
                         type="radio"
                         name="model"
                         value=(model.value)
+                        aria-label=(model.name)
+                        aria-describedby=(format!("model-limit-{}", model.value))
                         data-limits=(model.limits)
                         data-too-large=(model.too_large)
                         data-privacy=(model.privacy)
@@ -231,7 +233,9 @@ pub(crate) async fn model_choice(
                         >
                             (model.name)
                         </bdi>
-                        <small aria-hidden="true">(model.detail)</small>
+                        <small id=(format!("model-limit-{}", model.value))>
+                            (model.detail)
+                        </small>
                     </span>
                 </label>
             }

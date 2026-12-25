@@ -69,8 +69,7 @@ pub(super) async fn workspace(cx: &Cx) -> Result<impl View> {
 }
 
 fn model_options(transcription: &Transcription, locale: Locale) -> Vec<UploadModel> {
-    Engine::ALL
-        .into_iter()
+    Engine::offered()
         .map(|engine| UploadModel {
             value: engine.as_str(),
             name: Locale::audio_engine(engine),
@@ -143,6 +142,11 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                     <p class="dropzone-hint">(locale.upload_limits(default_engine))</p>
                     crate::workspace::file_row(locale: locale, kinds: KINDS)
                 </div>
+                <div class="form-actions">
+                    <button type="submit" class="button primary" disabled=(true)>
+                        (text.submit)
+                    </button>
+                </div>
                 if !all_available {
                     <p class="hint model-unavailable">
                         (workspace.partial_unavailable)
@@ -150,11 +154,6 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                 }
                 <p id="upload-error" class="error" role="alert" hidden=(true)></p>
                 <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
-                <div class="form-actions">
-                    <button type="submit" class="button primary" disabled=(true)>
-                        (text.submit)
-                    </button>
-                </div>
                 <div class="upload-progress" hidden=(true)>
                     <progress max="100" aria-label=(text.uploading)></progress>
                     <p id="job-status" class="submission-status" role="status"></p>

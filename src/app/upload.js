@@ -43,6 +43,11 @@
     // A saved local-only choice needs an explicit switch before an external upload.
     const match = models.find(radio => radio.value === storedModel && (!radio.disabled || radio.value === form.dataset.preserveModel));
     if (match) match.checked = true;
+    else if (storedModel && storedModel === form.dataset.preserveModel) {
+      // A Wit-only build has no TinyASR radio to restore.
+      for (const radio of models) radio.checked = false;
+      form.querySelector('.model-choice').hidden = false;
+    }
     syncModel();
     let state = { phase: 'idle', job: null };
     let generation = 0;

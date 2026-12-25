@@ -152,14 +152,14 @@ impl Locale {
         let duration = self.audio_duration(engine);
         match (self, engine) {
             (Self::Ar, AudioEngine::Wit) => {
-                format!("ملف MP3 أو M4A، حتى {size} ميغابايت و{duration}.")
+                format!("ملف MP3 أو M4A، حتى {size} ميغابايت و{duration}")
             }
-            (Self::En, AudioEngine::Wit) => format!("MP3 or M4A, up to {size} MB and {duration}."),
+            (Self::En, AudioEngine::Wit) => format!("MP3 or M4A, up to {size} MB and {duration}"),
             (Self::Ar, AudioEngine::TinyAsr) => {
-                format!("تسجيل عربي بصيغة MP3 أو M4A، حتى {size} ميغابايت و{duration}.")
+                format!("تسجيل عربي بصيغة MP3 أو M4A، حتى {size} ميغابايت و{duration}")
             }
             (Self::En, AudioEngine::TinyAsr) => {
-                format!("Arabic MP3 or M4A, up to {size} MB and {duration}.")
+                format!("Arabic MP3 or M4A, up to {size} MB and {duration}")
             }
         }
     }
@@ -189,7 +189,7 @@ impl Locale {
                 keep_minutes()
             ),
             Self::En => format!(
-                "We delete your audio as soon as the transcription ends, and the transcript after {} minutes.",
+                "We delete your audio when transcription ends and the transcript after {} minutes.",
                 keep_minutes()
             ),
         };
@@ -204,9 +204,9 @@ impl Locale {
             (Self::Ar, Some(AudioEngine::TinyAsr)) => format!(
                 "نفرّغ تسجيلك على خادمنا باستخدام TinyASR دون إرساله إلى طرف ثالث. {retention}"
             ),
-            (Self::En, Some(AudioEngine::TinyAsr)) => format!(
-                "We transcribe your audio on our server with TinyASR without sending it to a third party. {retention}"
-            ),
+            (Self::En, Some(AudioEngine::TinyAsr)) => {
+                format!("Your audio stays on our server with TinyASR. {retention}")
+            }
         }
     }
 

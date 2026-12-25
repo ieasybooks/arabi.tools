@@ -43,7 +43,13 @@ pub enum Engine {
 
 impl Engine {
     pub const DEFAULT: Self = Self::Wit;
-    pub const ALL: [Self; 2] = [Self::Wit, Self::TinyAsr];
+    const ALL: [Self; 2] = [Self::Wit, Self::TinyAsr];
+
+    pub fn offered() -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|&e| e == Self::Wit || cfg!(feature = "tinyasr"))
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {

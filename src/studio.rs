@@ -103,8 +103,15 @@ pub async fn help(cx: &Cx, locale: Locale, tool: Tool) -> Result<impl View> {
     let desk = &locale.text().desk;
     let (guide, privacy) = match tool {
         Tool::Audio => (
-            AudioEngine::ALL
-                .map(|e| format!("{} — {}", Locale::audio_engine(e), locale.upload_limits(e)))
+            AudioEngine::offered()
+                .map(|e| {
+                    format!(
+                        "\u{2066}{}\u{2069} — {}.",
+                        Locale::audio_engine(e),
+                        locale.upload_limits(e)
+                    )
+                })
+                .collect::<Vec<_>>()
                 .join(" "),
             locale.audio_privacy(None),
         ),

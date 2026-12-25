@@ -18,6 +18,8 @@ for (const [lang, width, duration, local, unavailable] of [
     const privacy = page.locator("[data-workspace] > .privacy-note");
     const hint = page.locator(".dropzone-hint");
     await expect(wit).toBeChecked();
+    await expect(wit).toHaveAccessibleDescription(lang === "ar" ? "3 ساعات" : "3 hours");
+    await expect(tiny).toHaveAccessibleDescription(duration);
     await expect(privacy).toContainText("Wit.ai");
     await expect(hint).toContainText(lang === "ar" ? "3 ساعات" : "3 hours");
     await tiny.check();
@@ -38,12 +40,18 @@ for (const [lang, width, duration, local, unavailable] of [
       await route.continue();
     }, { times: 1 });
     await page.locator("#upload-form [type=submit]").click();
+    const recovery = await context.newPage();
     try {
-      await expect(page.locator(".workspace-recovery")).toBeVisible();
+      const link = page.locator(".workspace-recovery");
+      await expect(link).toBeVisible();
       await expect(wit).toBeDisabled();
       await expect(tiny).toBeDisabled();
+      await recovery.goto(await link.getAttribute("href"));
+      await expect(recovery.locator(".job > .privacy-note")).toContainText(local);
+      await expect(recovery.locator(".job > .privacy-note")).not.toContainText("Wit.ai");
     } finally {
       release();
+      await recovery.close();
     }
     const result = page.locator('[data-result="transcript"]');
     await expect(result).toHaveAttribute("data-model", "TinyASR", { timeout: 60_000 });
@@ -60,6 +68,9 @@ for (const [lang, width, duration, local, unavailable] of [
     await expect(result.locator(".privacy-note")).toContainText(local);
     await expect(result.locator(".privacy-note")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.locator("#upload-form [type=submit]").click();
+    await expect(page.locator(".previous-result")).toContainText("TinyASR");
+    await expect(result).toHaveAttribute("data-model", "Wit.ai", { timeout: 30_000 });
     await page.goto(job);
     await expect(result.locator(".privacy-note")).toContainText(local);
     await expect(result.locator(".cue-time").first()).toBeVisible();
@@ -81,5 +92,11 @@ for (const [lang, width, duration, local, unavailable] of [
     expect(requests).toEqual([]);
     await page.getByRole("radio", { name: "Wit.ai", exact: true }).check();
     await expect(page.locator("[data-workspace] > .privacy-note")).toContainText("Wit.ai");
+    await page.locator("#upload-form [type=submit]").click();
+    await expect(page.locator("#upload-form")).toHaveAttribute("data-collapsed", "", { timeout: 30_000 });
+    const file = await page.locator(".file-name").boundingBox();
+    const submit = await page.locator("#upload-form [type=submit]").boundingBox();
+    expect(submit.y).toBeLessThan(file.y + file.height);
+    expect(submit.y + submit.height).toBeGreaterThan(file.y);
   });
 }
