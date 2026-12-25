@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/ieasybooks/arabi.tools/compare/v0.11.1...v0.12.0) (2026-12-25)
+
+
+### Features
+
+* **transcription:** offer local TinyASR for short Arabic recordings ([#45](https://github.com/ieasybooks/arabi.tools/issues/45)) ([6899e42](https://github.com/ieasybooks/arabi.tools/commit/6899e429eb86a7875fca95d1face9555257b7b5c))
+
 ## [0.11.1](https://github.com/ieasybooks/arabi.tools/compare/v0.11.0...v0.11.1) (2026-12-24)
 
 
