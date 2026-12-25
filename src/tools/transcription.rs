@@ -16,10 +16,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use tafrigh::audio::Decoder;
-use tafrigh::segment::silero::{SileroConfig, SileroSegmenter};
+use tafrigh::audio::{AudioChunk, Decoder};
+use tafrigh::segment::silero::{SileroConfig, SileroModel, SileroSegmenter};
 use tafrigh::segment::{SegmentationSession, Segmenter};
-use tafrigh::{ChunkOptions, ChunkRecognizer, ChunkedTranscriber, TranscribeEvent};
+use tafrigh::{
+    BoxError, ChunkOptions, ChunkRecognizer, ChunkedTranscriber, Recognition, TranscribeEvent,
+};
 use tafrigh_wit::{WitConfig, WitRecognizer};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -80,6 +82,8 @@ impl Engine {
 pub struct Transcription {
     pub queue: Queue<Transcript>,
     wit: Arc<[Backend]>,
+    #[cfg(feature = "tinyasr")]
+    silero: SileroModel,
     tinyasr: Arc<tokio::sync::OnceCell<Backend>>,
 }
 
@@ -110,11 +114,15 @@ impl Transcription {
             .check()
             .await
             .context("ffmpeg is required")?;
-        let segmenter = Arc::new(SileroSegmenter::new(SileroConfig {
-            // Keep the site's existing speech boundaries across Tafrigh's default change.
-            threshold: 0.5,
-            ..SileroConfig::default()
-        })?);
+        let silero = SileroModel::bundled()?;
+        let segmenter = Arc::new(SileroSegmenter::with_model(
+            silero.clone(),
+            SileroConfig {
+                // Keep the site's existing speech boundaries across Tafrigh's default change.
+                threshold: 0.5,
+                ..SileroConfig::default()
+            },
+        )?);
         let mut configured = Vec::new();
         for (code, wit) in languages {
             let recognizer = WitRecognizer::new(wit)
@@ -142,6 +150,8 @@ impl Transcription {
                 .with_tool("transcription")
                 .with_engine_limit(Engine::TinyAsr.as_str(), 1),
             wit: configured.into(),
+            #[cfg(feature = "tinyasr")]
+            silero,
             tinyasr: Arc::default(),
         })
     }
@@ -154,10 +164,13 @@ impl Transcription {
                 let local = Backend {
                     engine,
                     code: "ar".into(),
-                    segmenter: Arc::new(SileroSegmenter::new(SileroConfig {
-                        max_speech: engine.options().max_chunk,
-                        ..SileroConfig::default()
-                    })?),
+                    segmenter: Arc::new(SileroSegmenter::with_model(
+                        self.silero.clone(),
+                        SileroConfig {
+                            max_speech: engine.options().max_chunk,
+                            ..SileroConfig::default()
+                        },
+                    )?),
                     recognizer: Arc::new(tinyasr::load(cache).await?),
                     max_duration: engine.max_duration(),
                 };
@@ -218,17 +231,44 @@ impl Segmenter for RecordingSegmenter {
     }
 }
 
+// A dropped TinyASR future detaches its blocking worker. Keep awaiting the
+// current chunk in its own task and hold the recording's guard until it exits.
+struct LocalRecognizer {
+    inner: Arc<dyn ChunkRecognizer>,
+    guard: watch::Receiver<()>,
+}
+
+#[async_trait::async_trait]
+impl ChunkRecognizer for LocalRecognizer {
+    async fn recognize(&self, chunk: &AudioChunk) -> Result<Recognition, BoxError> {
+        let guard = self.guard.clone();
+        let recognizer = Arc::clone(&self.inner);
+        let chunk = chunk.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            recognizer.recognize(&chunk).await
+        })
+        .await?
+    }
+}
+
 impl Backend {
     fn recording(&self) -> tafrigh::Result<(ChunkedTranscriber, watch::Sender<()>)> {
-        let (producer, guard) = watch::channel(());
+        let (workers, guard) = watch::channel(());
+        let recognizer: Arc<dyn ChunkRecognizer> = match self.engine {
+            Engine::Wit => Arc::clone(&self.recognizer),
+            Engine::TinyAsr => Arc::new(LocalRecognizer {
+                inner: Arc::clone(&self.recognizer),
+                guard: guard.clone(),
+            }),
+        };
         let segmenter = RecordingSegmenter {
             inner: Arc::clone(&self.segmenter),
             _producer: guard,
         };
         let options = self.engine.options();
-        let transcriber =
-            ChunkedTranscriber::new(segmenter, Arc::clone(&self.recognizer), options)?;
-        Ok((transcriber, producer))
+        let transcriber = ChunkedTranscriber::new(segmenter, recognizer, options)?;
+        Ok((transcriber, workers))
     }
 
     /// Queues `audio` for transcription with this backend. The file is deleted as soon as the job
@@ -245,7 +285,7 @@ impl Backend {
             move |progress, cancellation| async move {
                 let max_duration = audio.decoded_limit;
                 audio.preflight(&cancellation).await?;
-                let (transcriber, producer) = backend.recording()?;
+                let (transcriber, workers) = backend.recording()?;
                 let tracker = Mutex::new(Tracker::default());
                 let stop = CancellationToken::new();
                 let report = |event: TranscribeEvent| {
@@ -260,10 +300,9 @@ impl Backend {
                     () = stop.cancelled() => Err(tafrigh::Error::Cancelled),
                     result = transcriber.transcribe_with_gaps(&audio.path, &report) => result,
                 };
-                // Dropping the transcription future stops Wit requests and closes the
-                // chunk channel. Do not release the file or slot until the producer exits.
+                // Keep the file and slot until decoding and local inference both stop.
                 drop(transcriber);
-                producer.closed().await;
+                workers.closed().await;
                 // A cutoff can arrive in the same poll as the final result.
                 if let Some(error) = tracker
                     .into_inner()
@@ -495,31 +534,82 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_waits_for_native_transcription() -> anyhow::Result<()> {
-        verify_native_drain(Stop::Shutdown).await
+        verify_native_drain(Stop::Shutdown, Engine::Wit).await
     }
 
     #[tokio::test]
     async fn duration_cutoff_waits_for_native_transcription() -> anyhow::Result<()> {
-        verify_native_drain(Stop::DurationCutoff).await
+        verify_native_drain(Stop::DurationCutoff, Engine::Wit).await
     }
 
-    async fn verify_native_drain(stop: Stop) -> anyhow::Result<()> {
+    struct GatedRecognizer(Mutex<Option<Gate>>);
+
+    #[async_trait::async_trait]
+    impl ChunkRecognizer for GatedRecognizer {
+        async fn recognize(&self, _: &AudioChunk) -> Result<Recognition, BoxError> {
+            let gate = self.0.lock().unwrap().take().unwrap();
+            tokio::task::spawn_blocking(move || gate.block()).await?;
+            Ok(Recognition::default())
+        }
+    }
+
+    fn local_backend(gate: Option<Gate>, max_duration: Duration) -> anyhow::Result<Backend> {
+        Ok(Backend {
+            engine: Engine::TinyAsr,
+            code: "ar".into(),
+            segmenter: Arc::new(SileroSegmenter::new(SileroConfig::default())?),
+            recognizer: Arc::new(GatedRecognizer(Mutex::new(gate))),
+            max_duration,
+        })
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_blocking_local_recognition() -> anyhow::Result<()> {
+        verify_native_drain(Stop::Shutdown, Engine::TinyAsr).await
+    }
+
+    #[tokio::test]
+    async fn local_m4a_checks_decoded_length_and_damage_before_recognition() -> anyhow::Result<()> {
+        let path = tempfile::NamedTempFile::new()?.into_temp_path();
+        let mut data = std::fs::read("tests/fixtures/speech.m4a")?;
+        std::fs::write(&path, &data)?;
+        let backend = local_backend(None, Duration::from_secs(2))?;
+        let audio = backend.check_audio(path).await.unwrap();
+        let cancel = CancellationToken::new();
+        let error = audio.preflight(&cancel).await.unwrap_err();
+        assert!(error.is::<DecodedTooLong>(), "{error}");
+
+        // Corrupt the AAC packet at 5.44 s while retaining valid probe metadata.
+        data[18_030..18_254].fill(0);
+        std::fs::write(&audio.path, &data)?;
+        let backend = local_backend(None, Engine::TinyAsr.max_duration())?;
+        let audio = backend.check_audio(audio.path).await.unwrap();
+        let error = audio.preflight(&cancel).await.unwrap_err();
+        assert!(error.is::<DamagedRecording>(), "{error}");
+        Ok(())
+    }
+
+    async fn verify_native_drain(stop: Stop, engine: Engine) -> anyhow::Result<()> {
         let (entered, started) = oneshot::channel();
         let (release, resume) = std::sync::mpsc::channel();
-        let segmenter = GatedSegmenter {
-            gate: Mutex::new(Some(Gate { entered, resume })),
-            stop,
-        };
-        let mut config = WitConfig::new(["test"]);
-        config.audio_format = tafrigh_wit::AudioFormat::Wav;
-        config.language = Some("ar".into());
-        let recognizer = WitRecognizer::new(config).await?;
-        let backend = Backend {
-            engine: Engine::Wit,
-            code: "ar".into(),
-            segmenter: Arc::new(segmenter),
-            recognizer: Arc::new(recognizer),
-            max_duration: Duration::ZERO,
+        let gate = Gate { entered, resume };
+        let backend = match engine {
+            Engine::TinyAsr => local_backend(Some(gate), engine.max_duration())?,
+            Engine::Wit => {
+                let mut config = WitConfig::new(["test"]);
+                config.audio_format = tafrigh_wit::AudioFormat::Wav;
+                config.language = Some("ar".into());
+                Backend {
+                    engine,
+                    code: "ar".into(),
+                    segmenter: Arc::new(GatedSegmenter {
+                        gate: Mutex::new(Some(gate)),
+                        stop,
+                    }),
+                    recognizer: Arc::new(WitRecognizer::new(config).await?),
+                    max_duration: Duration::ZERO,
+                }
+            }
         };
         let queue = Queue::new(limits(), &Slots::new(1));
         let id = queue.reserve(None, None).unwrap();
@@ -554,11 +644,11 @@ mod tests {
 
         assert!(
             !early_finish,
-            "queue finished while the producer was blocked"
+            "queue finished while native work was blocked"
         );
         assert!(
             retained_input,
-            "input deleted while the producer was blocked"
+            "input deleted while native work was blocked"
         );
         assert!(!original.exists(), "input leaked after shutdown");
         if matches!(stop, Stop::DurationCutoff) {

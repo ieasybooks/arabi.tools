@@ -126,6 +126,6 @@ jobs:
           PY
           python3 .github/scripts/diacritization-smoke.py
           python3 .github/scripts/waraqa-smoke.py
-          sh .github/scripts/tinyasr-smoke.sh
+          TINYASR_TEST_CONTAINER=arlang-ci sh .github/scripts/tinyasr-smoke.sh
           docker stop --time 300 arlang-ci
           test "$(docker inspect --format '{{.State.ExitCode}}' arlang-ci)" = 0

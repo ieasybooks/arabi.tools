@@ -618,19 +618,22 @@ async fn receive(
     transcription: &Transcription,
     reserved: Option<&str>,
 ) -> Result<Result<Recording, AudioProblem>> {
-    let mut model = None;
+    let mut selected = None;
     let mut language = None;
     let mut audio = None;
     while let Some(mut field) = form.next_field().await? {
         match field.name() {
             Some("model") => {
-                if model.is_some() {
+                if selected.is_some() {
                     return Ok(Err(AudioProblem::InvalidModel));
                 }
-                model = crate::app::upload::model(&mut field).await?;
-                if model.is_none() {
+                let Some(model) = crate::app::upload::model(&mut field).await? else {
                     return Ok(Err(AudioProblem::InvalidModel));
-                }
+                };
+                selected = match transcription.select(reserved, Some(&model)) {
+                    Ok(engine) => engine,
+                    Err(problem) => return Ok(Err(problem)),
+                };
             }
             Some("language") => language = Some(field.text().await?),
             Some("file") => {
@@ -643,9 +646,12 @@ async fn receive(
             _ => {}
         }
     }
-    let engine = match transcription.select(reserved, model.as_deref()) {
-        Ok(engine) => engine.unwrap_or(Engine::DEFAULT),
-        Err(problem) => return Ok(Err(problem)),
+    let engine = match selected {
+        Some(engine) => engine,
+        None => match transcription.select(reserved, None) {
+            Ok(engine) => engine.unwrap_or(Engine::DEFAULT),
+            Err(problem) => return Ok(Err(problem)),
+        },
     };
     Ok(match audio {
         Some((Some(path), name)) => Ok(Recording {
