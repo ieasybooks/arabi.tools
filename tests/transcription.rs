@@ -218,16 +218,12 @@ async fn refuses_non_audio_with_an_accepted_extension_and_allows_retry() -> anyh
 
 #[tokio::test]
 async fn refuses_a_recording_over_three_hours_and_allows_retry() -> anyhow::Result<()> {
-    let audio = silent_mp3(10801).await?;
+    let audio = silent_audio("10801", "mp3").await?;
     assert!(audio.len() < 12_000_000, "keep the generated fixture small");
     refused_upload("too-long.mp3", &audio, "مدة التسجيل أطول من 3 ساعات.").await
 }
 
-async fn silent_mp3(seconds: u32) -> anyhow::Result<Vec<u8>> {
-    silent_audio(seconds, "mp3").await
-}
-
-async fn silent_audio(seconds: u32, format: &str) -> anyhow::Result<Vec<u8>> {
+async fn silent_audio(seconds: &str, format: &str) -> anyhow::Result<Vec<u8>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join(format!("silence.{format}"));
     let output = tokio::time::timeout(
@@ -245,7 +241,7 @@ async fn silent_audio(seconds: u32, format: &str) -> anyhow::Result<Vec<u8>> {
             ])
             .args([
                 "-t",
-                &seconds.to_string(),
+                seconds,
                 "-c:a",
                 if format == "mp3" { "libmp3lame" } else { "aac" },
                 "-b:a",
@@ -336,7 +332,7 @@ async fn upstream_failure_releases_capacity_for_a_successful_retry() -> anyhow::
 
 #[tokio::test]
 async fn silence_finishes_with_localized_no_speech_and_empty_downloads() -> anyhow::Result<()> {
-    let audio = silent_mp3(3).await?;
+    let audio = silent_audio("3", "mp3").await?;
     let app = TestApp::start().await?;
     let upload = app.reserve().await?;
     let reply = json_reply(

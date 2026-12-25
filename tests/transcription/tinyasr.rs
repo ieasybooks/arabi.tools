@@ -39,26 +39,6 @@ async fn assert_no_dictation(app: &TestApp) {
 #[tokio::test]
 async fn invalid_or_unavailable_models_never_fall_back_to_wit() -> anyhow::Result<()> {
     let app = TestApp::start().await?;
-    #[cfg(feature = "tinyasr")]
-    {
-        let cache = tempfile::tempdir()?;
-        assert!(
-            app.transcription
-                .initialize_tinyasr(cache.path())
-                .await
-                .is_err()
-        );
-        let folder = cache.path().join("tinyasr");
-        std::fs::create_dir(&folder)?;
-        std::fs::write(folder.join("ar.tzf.gz"), b"damaged")?;
-        assert!(
-            app.transcription
-                .initialize_tinyasr(cache.path())
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read_dir(folder)?.count(), 1);
-    }
     for (model, status) in [
         ("tinyasr", StatusCode::SERVICE_UNAVAILABLE),
         ("unknown", StatusCode::UNPROCESSABLE_ENTITY),
@@ -75,6 +55,57 @@ async fn invalid_or_unavailable_models_never_fall_back_to_wit() -> anyhow::Resul
     )
     .await?;
     assert_no_dictation(&app).await;
+    app.stop().await
+}
+
+#[cfg(feature = "tinyasr")]
+#[tokio::test]
+async fn missing_and_damaged_models_remain_untouched() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let cache = tempfile::tempdir()?;
+    let initialize = || app.transcription.initialize_tinyasr(cache.path());
+    assert!(initialize().await.is_err());
+    let folder = cache.path().join("tinyasr");
+    std::fs::create_dir(&folder)?;
+    let file = folder.join("ar.tzf.gz");
+    std::fs::write(&file, b"damaged")?;
+    assert!(initialize().await.is_err());
+    assert_eq!(std::fs::read(file)?, b"damaged");
+    json_reply(
+        reserve(&app, "tinyasr").await?,
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await?;
+    app.stop().await
+}
+
+#[cfg(feature = "tinyasr")]
+#[tokio::test]
+#[ignore = "requires pinned TinyASR models"]
+async fn provisioning_and_loading_reject_a_mutable_cache() -> anyhow::Result<()> {
+    let cache = tempfile::tempdir()?;
+    let folder = cache.path().join("tinyasr");
+    std::fs::create_dir(&folder)?;
+    let original = std::path::PathBuf::from(
+        std::env::var_os("TINYASR_MODEL_CACHE").context("set TINYASR_MODEL_CACHE")?,
+    )
+    .join("tinyasr");
+    for name in ["ar.tzf.gz", "silero_vad.onnx.gz"] {
+        std::fs::copy(original.join(name), folder.join(name))?;
+    }
+    std::fs::write(folder.join("ar.tzf.gz.tafrigh.json"), b"{}")?;
+    let check = std::process::Command::new("sh")
+        .arg("deploy/tinyasr-models.sh")
+        .arg(cache.path())
+        .output()?;
+    assert!(!check.status.success());
+    let app = TestApp::start().await?;
+    assert!(
+        app.transcription
+            .initialize_tinyasr(cache.path())
+            .await
+            .is_err()
+    );
     app.stop().await
 }
 
@@ -188,13 +219,13 @@ async fn local_reservation_keeps_audio_private_and_produces_timed_arabic() -> an
 async fn ten_minutes_including_silence_is_the_local_limit() -> anyhow::Result<()> {
     let app = local_app().await?;
     for format in ["mp3", "m4a"] {
-        for seconds in [601, 600] {
+        for seconds in ["601", "600"] {
             let audio = super::silent_audio(seconds, format).await?;
             let path = local_upload(&app).await?;
             let response = app
                 .upload(&path, &format!("silent.{format}"), &audio, None)
                 .await?;
-            if seconds == 601 {
+            if seconds == "601" {
                 super::assert_error(
                     response,
                     StatusCode::UNPROCESSABLE_ENTITY,
@@ -208,6 +239,20 @@ async fn ten_minutes_including_silence_is_the_local_limit() -> anyhow::Result<()
             }
         }
     }
+    // The probe allows for MP3 encoder delay. Even a small real overrun
+    // must stop at the decoded-sample check, before any recognition.
+    let path = local_upload(&app).await?;
+    let audio = super::silent_audio("600.05", "mp3").await?;
+    let response = app.upload(&path, "over.mp3", &audio, None).await?;
+    json_reply(response, StatusCode::OK).await?;
+    let job = path.strip_suffix("/audio").unwrap();
+    assert!(matches!(
+        app.wait_until_finished(job).await?,
+        super::Status::Failed
+    ));
+    let page = app.client.get(app.url(job)).send().await?.text().await?;
+    assert!(page.contains("مدة التسجيل أطول من 10 دقائق."));
+    super::assert_missing_downloads(&app, job).await?;
     assert_no_dictation(&app).await;
     app.stop().await
 }

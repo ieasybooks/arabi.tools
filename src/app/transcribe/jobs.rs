@@ -72,11 +72,7 @@ pub(super) async fn reserve(
 ) -> Result<(StatusCode, Json<Reply>)> {
     let transcription = context::<Transcription>(cx);
     let (attempt, model) = reservation.map_or((None, None), |Form(r)| (r.attempt, r.model));
-    let engine = match model
-        .as_deref()
-        .map(|value| transcription.select(value))
-        .transpose()
-    {
+    let engine = match transcription.select(None, model.as_deref()) {
         Ok(engine) => engine,
         Err(problem) => return Ok(refused(cx, problem)),
     };

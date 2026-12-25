@@ -18,7 +18,7 @@ use crate::icons;
 use crate::meta::PageMeta;
 use crate::queue::Rejection;
 use crate::tools::ocr::{EXTENSIONS, Engine, MAX_UPLOAD_BYTES, Ocr};
-use crate::workspace::FileKind;
+use crate::workspace::{FileKind, UploadModel};
 
 pub(super) const REVIEW_SCRIPT: Asset = asset!("./ocr-review.js");
 
@@ -69,15 +69,38 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     })
 }
 
+fn model_options(ocr: &Ocr, locale: Locale) -> Vec<UploadModel> {
+    Engine::ALL
+        .into_iter()
+        .map(|engine| UploadModel {
+            value: engine.as_str(),
+            name: locale.ocr_engine(engine),
+            name_locale: if engine == Engine::Drive {
+                Locale::En
+            } else {
+                locale
+            },
+            detail: locale
+                .text()
+                .desk
+                .pages
+                .replace("{n}", &engine.max_pages().to_string()),
+            limits: locale.ocr_limits(engine),
+            too_large: locale.too_large(),
+            privacy: locale.ocr_privacy(engine),
+            available: ocr.engine_available(engine),
+        })
+        .collect()
+}
+
 /// This input stays mounted while the shard observes only the accepted job.
 #[component]
 async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<impl View> {
     let text = &locale.text().ocr;
     let workspace = &locale.text().workspace;
     let ocr = context::<Ocr>(cx);
-    let all_available = Engine::ALL
-        .into_iter()
-        .all(|engine| ocr.engine_available(engine));
+    let models = model_options(ocr, locale);
+    let all_available = models.iter().all(|model| model.available);
     let job = signal(cx, String::new);
     Ok(view! {
         <div
@@ -100,7 +123,7 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
                 data-wrong-file=(text.wrong_file)
                 data-too-large=(locale.too_large())
                 data-failed=(text.upload_failed)
-                data-model-unavailable=(text.model_unavailable)
+                data-model-unavailable=(workspace.model_unavailable)
                 data-uploading=(text.uploading)
                 data-reserving=(workspace.reserving)
                 data-validating=(workspace.validating)
@@ -109,7 +132,11 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
                 data-kilobytes=(workspace.kilobytes)
                 data-megabytes=(workspace.megabytes)
             >
-                model_choice(locale: locale, selected: default_engine)
+                crate::workspace::model_choice(
+                    locale: locale,
+                    models: models,
+                    selected: default_engine.as_str()
+                )
                 <div class="dropzone">
                     <input
                         id="document"
@@ -129,7 +156,9 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
                     </button>
                 </div>
                 if !all_available {
-                    <p class="hint model-unavailable">(text.partial_unavailable)</p>
+                    <p class="hint model-unavailable">
+                        (workspace.partial_unavailable)
+                    </p>
                 }
                 <p id="upload-error" class="error" role="alert" hidden=(true)></p>
                 <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
@@ -152,55 +181,6 @@ async fn upload_form(cx: &Cx, locale: Locale, default_engine: Engine) -> Result<
             crate::workspace::review(locale: locale)
         </div>
         <noscript><p class="notice">(text.needs_javascript)</p></noscript>
-    })
-}
-
-/// The OCR engine: a quiet group of native radios after a small label.
-#[component]
-async fn model_choice(cx: &Cx, locale: Locale, selected: Engine) -> Result<impl View> {
-    let text = &locale.text().ocr;
-    let ocr = context::<Ocr>(cx);
-    Ok(view! {
-        <fieldset class="model-choice">
-            <legend class="visually-hidden">(text.model)</legend>
-            <span class="model-choice-label" aria-hidden="true">(text.model)</span>
-            for engine in Engine::ALL {
-                <label>
-                    <input
-                        type="radio"
-                        name="model"
-                        value=(engine.as_str())
-                        data-limits=(locale.ocr_limits(engine))
-                        data-privacy=(locale.ocr_privacy(engine))
-                        checked=(selected == engine)
-                        disabled=(!ocr.engine_available(engine))
-                    >
-                    <span class="model-info">
-                        <bdi
-                            lang=(if engine == Engine::Drive {
-                                "en"
-                            } else {
-                                locale.code()
-                            })
-                            dir=(if engine == Engine::Drive {
-                                "ltr"
-                            } else {
-                                locale.dir()
-                            })
-                        >
-                            (locale.ocr_engine(engine))
-                        </bdi>
-                        <small aria-hidden="true">
-                            (locale
-                                .text()
-                                .desk
-                                .pages
-                                .replace("{n}", &engine.max_pages().to_string()))
-                        </small>
-                    </span>
-                </label>
-            }
-        </fieldset>
     })
 }
 

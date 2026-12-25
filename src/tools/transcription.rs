@@ -7,7 +7,8 @@ mod tinyasr;
 
 pub use output::{Cue, RenderedTranscript, Transcript};
 
-pub use audio::{AudioProblem, CheckedAudio, check_audio};
+pub use audio::AudioProblem;
+use audio::CheckedAudio;
 pub(crate) use audio::{DamagedRecording, DecodedTooLong};
 
 use std::collections::HashSet;
@@ -23,7 +24,7 @@ use tafrigh_wit::{WitConfig, WitRecognizer};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::queue::{Limits, Queue, Rejection, Slots, Upload};
+use crate::queue::{JobId, Limits, Queue, Rejection, Slots, Upload};
 
 pub use super::{KEEP_FINISHED, MAX_UPLOAD_BYTES, limits};
 
@@ -39,6 +40,7 @@ pub enum Engine {
 }
 
 impl Engine {
+    pub const DEFAULT: Self = Self::Wit;
     pub const ALL: [Self; 2] = [Self::Wit, Self::TinyAsr];
 
     pub fn as_str(self) -> &'static str {
@@ -48,7 +50,7 @@ impl Engine {
         }
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
+    fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|e| e.as_str() == value)
     }
 
@@ -77,12 +79,12 @@ impl Engine {
 #[derive(Clone)]
 pub struct Transcription {
     pub queue: Queue<Transcript>,
-    wit: Arc<[Language]>,
-    tinyasr: Arc<tokio::sync::OnceCell<Language>>,
+    wit: Arc<[Backend]>,
+    tinyasr: Arc<tokio::sync::OnceCell<Backend>>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Language {
+pub(crate) struct Backend {
     engine: Engine,
     code: String,
     segmenter: Arc<dyn Segmenter>,
@@ -97,8 +99,7 @@ impl Transcription {
         Self::new_with_limits(languages, MAX_DURATION, limits(), slots).await
     }
 
-    /// Sets up transcribers with a custom decoded-audio limit. The upfront metadata check
-    /// still uses [`MAX_DURATION`].
+    /// Set queue limits and an independent cutoff for decoded Wit audio.
     pub async fn new_with_limits(
         languages: Vec<(String, WitConfig)>,
         max_duration: Duration,
@@ -125,7 +126,7 @@ impl Transcription {
                     recognizer.language()
                 );
             }
-            let language = Language {
+            let backend = Backend {
                 engine: Engine::Wit,
                 code,
                 segmenter: segmenter.clone(),
@@ -133,8 +134,8 @@ impl Transcription {
                 max_duration,
             };
             // Check Wit's audio limit against the chunk and padding sizes at startup.
-            language.recording()?;
-            configured.push(language);
+            backend.recording()?;
+            configured.push(backend);
         }
         Ok(Self {
             queue: Queue::new(limits, slots)
@@ -150,7 +151,7 @@ impl Transcription {
         self.tinyasr
             .get_or_try_init(|| async {
                 let engine = Engine::TinyAsr;
-                let local = Language {
+                let local = Backend {
                     engine,
                     code: "ar".into(),
                     segmenter: Arc::new(SileroSegmenter::new(SileroConfig {
@@ -167,23 +168,39 @@ impl Transcription {
         Ok(())
     }
 
-    pub(crate) fn select(&self, value: &str) -> Result<Engine, AudioProblem> {
-        let engine = Engine::parse(value).ok_or(AudioProblem::InvalidModel)?;
-        self.language(engine, None)
-            .ok_or(AudioProblem::ModelUnavailable)?;
-        Ok(engine)
+    pub(crate) fn engine_available(&self, engine: Engine) -> bool {
+        self.backend(engine, None).is_some()
     }
 
-    pub(crate) fn language(&self, engine: Engine, code: Option<&str>) -> Option<&Language> {
+    pub(crate) fn job_engine(&self, id: &JobId) -> Option<Engine> {
+        self.queue.job_engine(id).as_deref().and_then(Engine::parse)
+    }
+
+    pub(crate) fn select(
+        &self,
+        reserved: Option<&str>,
+        requested: Option<&str>,
+    ) -> Result<Option<Engine>, AudioProblem> {
+        if let (Some(reserved), Some(requested)) = (reserved, requested)
+            && reserved != requested
+        {
+            return Err(AudioProblem::InvalidModel);
+        }
+        let Some(value) = reserved.or(requested) else {
+            return Ok(None);
+        };
+        let engine = Engine::parse(value).ok_or(AudioProblem::InvalidModel)?;
+        if !self.engine_available(engine) {
+            return Err(AudioProblem::ModelUnavailable);
+        }
+        Ok(Some(engine))
+    }
+
+    pub(crate) fn backend(&self, engine: Engine, code: Option<&str>) -> Option<&Backend> {
+        let matches = |backend: &&Backend| code.is_none_or(|c| backend.code == c);
         match engine {
-            Engine::Wit => self
-                .wit
-                .iter()
-                .find(|language| code.is_none_or(|c| language.code == c)),
-            Engine::TinyAsr => self
-                .tinyasr
-                .get()
-                .filter(|local| code.is_none_or(|c| local.code == c)),
+            Engine::Wit => self.wit.iter().find(matches),
+            Engine::TinyAsr => self.tinyasr.get().filter(matches),
         }
     }
 }
@@ -201,7 +218,7 @@ impl Segmenter for RecordingSegmenter {
     }
 }
 
-impl Language {
+impl Backend {
     fn recording(&self) -> tafrigh::Result<(ChunkedTranscriber, watch::Sender<()>)> {
         let (producer, guard) = watch::channel(());
         let segmenter = RecordingSegmenter {
@@ -214,7 +231,7 @@ impl Language {
         Ok((transcriber, producer))
     }
 
-    /// Queues `audio` for transcription in this language. The file is deleted as soon as the job
+    /// Queues `audio` for transcription with this backend. The file is deleted as soon as the job
     /// ends, however it ends.
     pub fn submit(
         &self,
@@ -222,13 +239,13 @@ impl Language {
         audio: CheckedAudio,
         name: String,
     ) -> Result<(), Rejection> {
-        let language = self.clone();
+        let backend = self.clone();
         let job = upload.id().clone();
         upload.with_engine(self.engine.as_str()).submit_cancellable(
             move |progress, cancellation| async move {
-                let max_duration = audio.decoded_limit(language.max_duration);
-                audio.preflight(max_duration, &cancellation).await?;
-                let (transcriber, producer) = language.recording()?;
+                let max_duration = audio.decoded_limit;
+                audio.preflight(&cancellation).await?;
+                let (transcriber, producer) = backend.recording()?;
                 let tracker = Mutex::new(Tracker::default());
                 let stop = CancellationToken::new();
                 let report = |event: TranscribeEvent| {
@@ -256,15 +273,15 @@ impl Language {
                     return Err(error);
                 }
                 drop(audio);
-                let result = result.map_err(|error| transcription_error(language.engine, error))?;
+                let result = result.map_err(|error| transcription_error(backend.engine, error))?;
                 tracing::info!(
-                    job = %job, language = %language.code, gaps = result.gaps.len(),
+                    job = %job, language = %backend.code, gaps = result.gaps.len(),
                     speech_ms = result.speech_duration.as_millis(),
                     unresolved_ms = result.unresolved_duration.as_millis(),
                     "transcription coverage"
                 );
                 tokio::task::spawn_blocking(move || {
-                    Transcript::finish(&name, language.engine, &language.code, result)
+                    Transcript::finish(&name, backend.engine, &backend.code, result)
                 })
                 .await?
             },
@@ -497,7 +514,7 @@ mod tests {
         config.audio_format = tafrigh_wit::AudioFormat::Wav;
         config.language = Some("ar".into());
         let recognizer = WitRecognizer::new(config).await?;
-        let language = Language {
+        let backend = Backend {
             engine: Engine::Wit,
             code: "ar".into(),
             segmenter: Arc::new(segmenter),
@@ -510,8 +527,8 @@ mod tests {
         let audio = tempfile::NamedTempFile::new()?.into_temp_path();
         std::fs::copy("tests/fixtures/speech.m4a", &audio)?;
         let original = audio.to_path_buf();
-        let audio = check_audio(audio, Engine::Wit).await.unwrap();
-        language
+        let audio = backend.check_audio(audio).await.unwrap();
+        backend
             .submit(queue.begin_upload(&id).unwrap(), audio, "recording".into())
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), started).await??;

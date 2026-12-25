@@ -86,7 +86,7 @@ pub(super) async fn reserve(
                 return Ok((
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(Reply::Error {
-                        error: locale.text().ocr.model_unavailable.to_owned(),
+                        error: locale.text().workspace.model_unavailable.to_owned(),
                         job: None,
                     }),
                 ));

@@ -6,6 +6,12 @@ manifest=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/tinyasr.sha256
 revision=d3834d1ef2eaee087522bed93b2a01e93cf98518
 mkdir -p "$destination"
 if [ -e "$destination/tinyasr" ]; then
+    while read -r digest name; do
+        if [ -e "$destination/tinyasr/$name.tafrigh.json" ]; then
+            echo "TinyASR requires an immutable cache. Use a fresh directory." >&2
+            exit 1
+        fi
+    done < "$manifest"
     (cd "$destination/tinyasr" && sha256sum --check --strict "$manifest")
 else
     staging=$(mktemp -d "$destination/.tinyasr-XXXXXX")

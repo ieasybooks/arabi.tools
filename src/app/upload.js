@@ -39,13 +39,11 @@
       if (privacy && selected.dataset.privacy) privacy.textContent = selected.dataset.privacy;
       syncPrivacyVisibility();
     };
-    if (models.length) {
-      const storedModel = app.stored(modelKey);
-      // A saved local-only choice needs an explicit switch before an external upload.
-      const match = models.find(radio => radio.value === storedModel && (!radio.disabled || radio.hasAttribute('data-local')));
-      if (match) match.checked = true;
-      syncModel();
-    }
+    const storedModel = app.stored(modelKey);
+    // A saved local-only choice needs an explicit switch before an external upload.
+    const match = models.find(radio => radio.value === storedModel && (!radio.disabled || radio.value === form.dataset.preserveModel));
+    if (match) match.checked = true;
+    syncModel();
     let state = { phase: 'idle', job: null };
     let generation = 0;
     let disposed = false;
@@ -177,8 +175,8 @@
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (locked()) return;
-      const model = models.length ? selectedModel() : null;
-      if (models.length && (!model || unavailable.has(model))) {
+      const model = selectedModel();
+      if (!model || unavailable.has(model)) {
         transition('invalid');
         showError(form.dataset.modelUnavailable || form.dataset.failed);
         return;
@@ -193,18 +191,17 @@
       observer.begin();
       state = { phase: 'idle', job: null };
       clearError();
-      if (model) app.store(modelKey, model.value);
+      app.store(modelKey, model.value);
       transition('reserving', form.dataset.reserving);
       try {
         attempt ??= app.randomId();
-        const reserveBody = new URLSearchParams({ attempt });
-        if (model) reserveBody.set('model', model.value);
+        const reserveBody = new URLSearchParams({ attempt, model: model.value });
         const reservation = await post(form.dataset.reserve, reserveBody);
         if (!current(run)) return;
         state.job = reservation;
         observer.reserve(reservation);
         const body = new FormData();
-        if (model) body.append('model', model.value);
+        body.append('model', model.value);
         body.append('file', file);
         transition('uploading', form.dataset.uploading, 0);
         const reply = await post(reservation.upload, body, { upload: true });

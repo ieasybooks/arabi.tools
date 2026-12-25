@@ -31,8 +31,20 @@ for (const [lang, width, duration, local, unavailable] of [
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
     await page.locator("#audio").setInputFiles(sample);
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    await page.route("**/transcribe/jobs/*/audio", async route => {
+      await hold;
+      await route.continue();
+    }, { times: 1 });
     await page.locator("#upload-form [type=submit]").click();
-    await expect(wit).toBeDisabled();
+    try {
+      await expect(page.locator(".workspace-recovery")).toBeVisible();
+      await expect(wit).toBeDisabled();
+      await expect(tiny).toBeDisabled();
+    } finally {
+      release();
+    }
     const result = page.locator('[data-result="transcript"]');
     await expect(result).toHaveAttribute("data-model", "TinyASR", { timeout: 60_000 });
     await expect(result.locator(".cues")).toContainText("صلاة الفجر");

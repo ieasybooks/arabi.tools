@@ -32,7 +32,7 @@ use crate::result_controls::{self, CopyAll, DownloadLink};
 use crate::studio;
 use crate::tools::transcription::{
     AudioProblem, DamagedRecording, DecodedTooLong, Engine, RenderedTranscript, Transcript,
-    Transcription, check_audio, download_name, has_accepted_extension,
+    Transcription, download_name, has_accepted_extension,
 };
 
 module_param!(pub id: JobId else not_found);
@@ -100,15 +100,14 @@ async fn job_status(
     let partial = transcript
         .as_ref()
         .is_some_and(|(_, result)| result.is_partial());
-    let queue = &context::<Transcription>(cx).queue;
-    let engine = queue.job_engine(&id).as_deref().and_then(Engine::parse);
+    let transcription = context::<Transcription>(cx);
     let message = match &status {
         Status::Reserved => text.reserved.to_owned(),
         Status::Waiting { position } => locale.waiting(*position),
         Status::Running { .. } => text.running.to_owned(),
         Status::Done(_) if partial => text.partial.to_owned(),
         Status::Done(_) => text.done.to_owned(),
-        Status::Failed => failure_message(cx, locale, &id, engine),
+        Status::Failed => failure_message(transcription, locale, &id),
         Status::Cancelled(CancelReason::User) => locale.text().cancelled_user.to_owned(),
         Status::Cancelled(CancelReason::Unwatched) => text.cancelled_unwatched.to_owned(),
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.to_owned(),
@@ -170,7 +169,9 @@ async fn job_status(
                 )
             } else if !embedded {
                 // The job's own page has no input to carry the line before a result.
-                crate::workspace::privacy_note(text: locale.audio_privacy(engine))
+                crate::workspace::privacy_note(
+                    text: locale.audio_privacy(transcription.job_engine(&id))
+                )
             }
         </div>
         if finished {
@@ -190,11 +191,14 @@ async fn job_status(
     })
 }
 
-fn failure_message(cx: &Cx, locale: Locale, id: &JobId, engine: Option<Engine>) -> String {
+fn failure_message(transcription: &Transcription, locale: Locale, id: &JobId) -> String {
     let text = &locale.text().transcription;
-    match context::<Transcription>(cx).queue.failure(id) {
+    match transcription.queue.failure(id) {
         Some(error) if error.is::<DamagedRecording>() => text.damaged.to_owned(),
-        Some(error) if engine == Some(Engine::TinyAsr) && error.is::<DecodedTooLong>() => {
+        Some(error)
+            if error.is::<DecodedTooLong>()
+                && transcription.job_engine(id) == Some(Engine::TinyAsr) =>
+        {
             locale.audio_problem(AudioProblem::TooLong(Engine::TinyAsr))
         }
         _ => text.failed.to_owned(),
@@ -570,16 +574,16 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
         Ok(recording) => recording,
         Err(problem) => return Ok(refused(cx, problem)),
     };
-    let Some(language) = transcription.language(recording.engine, recording.language.as_deref())
+    let Some(backend) = transcription.backend(recording.engine, recording.language.as_deref())
     else {
         return Err(topcoat::router::error::bad_request("unknown language").into());
     };
-    let audio = match check_audio(recording.path, recording.engine).await {
+    let audio = match backend.check_audio(recording.path).await {
         Ok(audio) => audio,
         Err(problem) => return Ok(refused(cx, problem)),
     };
     Ok(
-        match language.submit(upload, audio, download_name(&recording.name)) {
+        match backend.submit(upload, audio, download_name(&recording.name)) {
             Ok(()) => {
                 cookies(cx).add(
                     Cookie::build((COOKIE, id.to_string()))
@@ -614,29 +618,19 @@ async fn receive(
     transcription: &Transcription,
     reserved: Option<&str>,
 ) -> Result<Result<Recording, AudioProblem>> {
-    let reserved = match reserved
-        .map(|value| transcription.select(value))
-        .transpose()
-    {
-        Ok(engine) => engine,
-        Err(problem) => return Ok(Err(problem)),
-    };
-    let mut engine = None;
+    let mut model = None;
     let mut language = None;
     let mut audio = None;
     while let Some(mut field) = form.next_field().await? {
         match field.name() {
             Some("model") => {
-                let Some(value) = crate::app::upload::model(&mut field).await? else {
-                    return Ok(Err(AudioProblem::InvalidModel));
-                };
-                if engine.is_some() || reserved.is_some_and(|e| e.as_str() != value) {
+                if model.is_some() {
                     return Ok(Err(AudioProblem::InvalidModel));
                 }
-                engine = match transcription.select(&value) {
-                    Ok(chosen) => Some(chosen),
-                    Err(problem) => return Ok(Err(problem)),
-                };
+                model = crate::app::upload::model(&mut field).await?;
+                if model.is_none() {
+                    return Ok(Err(AudioProblem::InvalidModel));
+                }
             }
             Some("language") => language = Some(field.text().await?),
             Some("file") => {
@@ -644,23 +638,23 @@ async fn receive(
                 if audio.is_some() || !has_accepted_extension(&file_name) {
                     return Ok(Err(AudioProblem::WrongType));
                 }
-                let Some(path) = save(&mut field).await? else {
-                    return Ok(Err(AudioProblem::TooLarge(
-                        engine.or(reserved).unwrap_or(Engine::Wit),
-                    )));
-                };
-                audio = Some((path, file_name));
+                audio = Some((save(&mut field).await?, file_name));
             }
             _ => {}
         }
     }
+    let engine = match transcription.select(reserved, model.as_deref()) {
+        Ok(engine) => engine.unwrap_or(Engine::DEFAULT),
+        Err(problem) => return Ok(Err(problem)),
+    };
     Ok(match audio {
-        Some((path, name)) => Ok(Recording {
+        Some((Some(path), name)) => Ok(Recording {
             path,
             name,
             language,
-            engine: engine.or(reserved).unwrap_or(Engine::Wit),
+            engine,
         }),
+        Some((None, _)) => Err(AudioProblem::TooLarge(engine)),
         None => Err(AudioProblem::Missing),
     })
 }

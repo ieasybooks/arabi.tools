@@ -615,7 +615,7 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
         Err(UploadProblem::UnavailableModel) => {
             return Ok(error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                text.model_unavailable.to_owned(),
+                locale.text().workspace.model_unavailable.to_owned(),
             ));
         }
         Err(UploadProblem::UnavailableTool) => return Ok(unavailable(cx)),
