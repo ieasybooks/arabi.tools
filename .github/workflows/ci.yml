@@ -57,7 +57,8 @@ jobs:
       - run: topcoat fmt --check src
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - run: cargo check --locked --no-default-features
+      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+      - run: cargo test --locked --no-default-features --test transcription
       - &tashkeel
         name: Cache pinned diacritization models
         uses: actions/cache@v6.1.0

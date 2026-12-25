@@ -39,6 +39,13 @@ async fn assert_no_dictation(app: &TestApp) {
 #[tokio::test]
 async fn invalid_or_unavailable_models_never_fall_back_to_wit() -> anyhow::Result<()> {
     let app = TestApp::start().await?;
+    let duplicate = app
+        .client
+        .post(app.url("/transcribe/jobs"))
+        .form(&[("model", "wit"), ("model", "tinyasr")])
+        .send()
+        .await?;
+    assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
     for (model, status) in [
         ("tinyasr", StatusCode::SERVICE_UNAVAILABLE),
         ("unknown", StatusCode::UNPROCESSABLE_ENTITY),
@@ -55,6 +62,60 @@ async fn invalid_or_unavailable_models_never_fall_back_to_wit() -> anyhow::Resul
     )
     .await?;
     assert_no_dictation(&app).await;
+    app.stop().await
+}
+
+#[cfg(not(feature = "tinyasr"))]
+#[tokio::test]
+async fn wit_only_build_omits_tinyasr_from_the_picker_and_help() -> anyhow::Result<()> {
+    let app = TestApp::start().await?;
+    let page = app
+        .client
+        .get(app.url("/transcribe"))
+        .send()
+        .await?
+        .text()
+        .await?;
+    assert!(page.contains("Wit.ai"));
+    assert!(!page.contains("TinyASR"));
+    assert!(!page.contains("value=\"tinyasr\""));
+    app.stop().await
+}
+
+#[tokio::test]
+async fn queued_tinyasr_does_not_block_wit_or_take_another_tools_slot() -> anyhow::Result<()> {
+    use arlang_tools::queue::{Queue, Status};
+    fn submit<T: Send + Sync + 'static>(queue: &Queue<T>, ip: u8, engine: &str) -> Status<T> {
+        let id = queue.reserve(Some([192, 0, 2, ip].into()), None).unwrap();
+        queue
+            .begin_upload(&id)
+            .unwrap()
+            .with_engine(engine)
+            .submit(|_| std::future::pending())
+            .unwrap();
+        queue.watch(&id).unwrap().status()
+    }
+    let app = TestApp::start().await?;
+    let queue = &app.transcription.queue;
+    assert!(matches!(
+        submit(queue, 1, "tinyasr"),
+        Status::Running { .. }
+    ));
+    assert!(matches!(
+        submit(queue, 2, "tinyasr"),
+        Status::Waiting { .. }
+    ));
+    assert!(matches!(submit(queue, 3, "wit"), Status::Running { .. }));
+    assert!(matches!(submit(queue, 4, "wit"), Status::Running { .. }));
+    assert!(matches!(submit(queue, 5, "wit"), Status::Waiting { .. }));
+    assert!(matches!(
+        submit(&app.ocr.queue, 6, "drive"),
+        Status::Running { .. }
+    ));
+    assert!(matches!(
+        submit(&app.ocr.queue, 7, "drive"),
+        Status::Waiting { .. }
+    ));
     app.stop().await
 }
 
@@ -106,6 +167,18 @@ async fn provisioning_and_loading_reject_a_mutable_cache() -> anyhow::Result<()>
             .await
             .is_err()
     );
+    std::fs::remove_file(folder.join("ar.tzf.gz.tafrigh.json"))?;
+    let vad = folder.join("silero_vad.onnx.gz");
+    let mut damaged = std::fs::read(&vad)?;
+    damaged[0] ^= 1;
+    std::fs::write(&vad, &damaged)?;
+    assert!(
+        app.transcription
+            .initialize_tinyasr(cache.path())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(vad)?, damaged);
     app.stop().await
 }
 
@@ -202,6 +275,10 @@ async fn local_reservation_keeps_audio_private_and_produces_timed_arabic() -> an
         let mut lines = cue.lines();
         let (from, to) = lines.nth(1).unwrap().split_once(" --> ").unwrap();
         let start = super::timestamp_millis(from)?;
+        if words.is_empty() {
+            // The first word starts at 0.39 s in fajr.mp3, excluding chunk padding.
+            assert!((90..=690).contains(&start), "first cue starts at {from}");
+        }
         assert!(start >= end);
         end = super::timestamp_millis(to)?;
         assert!(end > start);
