@@ -239,10 +239,10 @@ async fn ten_minutes_including_silence_is_the_local_limit() -> anyhow::Result<()
             }
         }
     }
-    // The probe allows for MP3 encoder delay. Even a small real overrun
-    // must stop at the decoded-sample check, before any recognition.
+    // FFmpeg 6 and 7 report the same 600.192 s metadata for these 8 kHz
+    // MP3s at 600 s and 600.01 s. Only the decoded sample count distinguishes them.
     let path = local_upload(&app).await?;
-    let audio = super::silent_audio("600.05", "mp3").await?;
+    let audio = super::silent_audio("600.01", "mp3").await?;
     let response = app.upload(&path, "over.mp3", &audio, None).await?;
     json_reply(response, StatusCode::OK).await?;
     let job = path.strip_suffix("/audio").unwrap();
