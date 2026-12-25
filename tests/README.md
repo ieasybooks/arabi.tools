@@ -17,9 +17,11 @@ topcoat asset bundle --bin arlang-tools
 npm test --prefix tests/browser
 ```
 
-It starts mock Wit on port 9804, the site with mock Drive, real local Waraqa OCR, and real diacritization on port 3204, and the site without OCR or diacritization on port 3205. All three ports must be free. Set `TAHWEEL_TEST_PDFIUM` to the pinned PDFium library for OCR browser tests, and provision the diacritization models, Waraqa models, and runtime as described below before running the browser suite. CI runs it on pull requests and keeps traces and screenshots of failures as the `browser-failures` artifact.
+It starts mock Wit on port 9804, the site with mock Drive, real local TinyASR, real local Waraqa OCR, and real diacritization on port 3204, and the site without TinyASR, OCR or diacritization on port 3205. All three ports must be free. Set `TAHWEEL_TEST_PDFIUM` to the pinned PDFium library for OCR browser tests, and provision the TinyASR, diacritization and Waraqa models and runtime as described below before running the browser suite. CI runs it on pull requests and keeps traces and screenshots of failures as the `browser-failures` artifact.
 
 Run the same suite with `BROWSER=webkit npm test --prefix tests/browser` for all changed workflows in WebKit. The named Chromium/WebKit search and highlight cases always use their named engine. Clipboard success uses the real Chromium clipboard; WebKit uses exact-payload readback because Playwright cannot grant that engine clipboard permissions. Denied and missing clipboard cases exercise the actual shared fallback in both engines. This is desktop WebKit on Linux, not a physical Safari/iOS check. On the shared fleet machine, use `browser-suite` (or `BROWSER=webkit browser-suite`) so build, bundle and tests hold the machine lock.
+
+The opt-in TinyASR tests cover real Arabic speech from the site's sample, timed TXT/SRT output, the queue cap, conflicting or missing model selections, and the ten-minute boundary for MP3 and M4A. They assert that no audio reaches mock Wit. The browser suite adds session persistence, privacy notices, copying and unavailable-engine behavior in both locales.
 
 `examples/mock_wit.rs` explains how to try the site by hand without Wit tokens.
 
@@ -40,10 +42,12 @@ sh deploy/pdfium.sh amd64 /tmp/arabi-pdfium
 sh deploy/onnxruntime.sh amd64 /tmp/arabi-onnxruntime
 sh deploy/tashkeel-models.sh /tmp/arabi-tashkeel-models
 sh deploy/waraqa-models.sh /tmp/arabi-waraqa-models
+sh deploy/tinyasr-models.sh /tmp/arabi-tinyasr-models
 export TAHWEEL_TEST_PDFIUM=/tmp/arabi-pdfium/lib/libpdfium.so
 export ORT_DYLIB_PATH=/tmp/arabi-onnxruntime/libonnxruntime.so
 export TASHKEEL_MODEL_CACHE=/tmp/arabi-tashkeel-models
 export WARAQA_MODEL_CACHE=/tmp/arabi-waraqa-models
+export TINYASR_MODEL_CACHE=/tmp/arabi-tinyasr-models
 cargo test --locked -- --ignored --test-threads=1
 ```
 

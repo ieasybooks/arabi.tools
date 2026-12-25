@@ -13,11 +13,12 @@ ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-COPY deploy/onnxruntime.sh deploy/tashkeel-models.sh deploy/waraqa-models.sh /deploy/
+COPY deploy/onnxruntime.sh deploy/tashkeel-models.sh deploy/waraqa-models.sh deploy/tinyasr-models.sh deploy/tinyasr.sha256 /deploy/
 COPY deploy/licenses/ /deploy/licenses/
 RUN sh /deploy/onnxruntime.sh "$TARGETARCH" /onnxruntime \
     && sh /deploy/tashkeel-models.sh /models \
-    && sh /deploy/waraqa-models.sh /models
+    && sh /deploy/waraqa-models.sh /models \
+    && sh /deploy/tinyasr-models.sh /models
 
 FROM rust:1.100.1-trixie AS builder
 ENV CARGO_TARGET_DIR=/build/target
@@ -30,6 +31,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     sh install-topcoat.sh
 
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY deploy/tinyasr.sha256 deploy/
 COPY src/ src/
 # Only for Cargo to resolve the lockfile; the image does not build it.
 COPY crates/ crates/
@@ -60,12 +62,14 @@ COPY --from=models /onnxruntime/ThirdPartyNotices.txt /usr/share/doc/onnxruntime
 COPY --from=models /models/shakkelha/ ./models/shakkelha/
 COPY --from=models /models/catt/ ./models/catt/
 COPY --from=models /models/licenses/ /usr/share/doc/tashkeel/
+COPY --from=models /models/tinyasr/ ./models/tinyasr/
+COPY deploy/licenses/tinyasr/ /usr/share/doc/tinyasr/
 COPY --from=models /models/waraqa/ ./models/waraqa/
 COPY --from=models /models/waraqa-licenses/ /usr/share/doc/waraqa/
 USER arlang
 ENV HOST=0.0.0.0 PORT=3000 TMPDIR=/tmp
 ENV MALLOC_MMAP_THRESHOLD_=131072 MALLOC_ARENA_MAX=2
-ENV TASHKEEL_MODEL_CACHE=/app/models WARAQA_MODEL_CACHE=/app/models ORT_DYLIB_PATH=/app/libonnxruntime.so
+ENV TINYASR_MODEL_CACHE=/app/models TASHKEEL_MODEL_CACHE=/app/models WARAQA_MODEL_CACHE=/app/models ORT_DYLIB_PATH=/app/libonnxruntime.so
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl --fail --silent --show-error --max-time 4 "http://127.0.0.1:${PORT}/health" || exit 1

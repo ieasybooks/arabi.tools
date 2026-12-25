@@ -40,6 +40,12 @@ async fn main() -> anyhow::Result<()> {
         .collect();
     let slots = Slots::new(RUNNING_JOBS);
     let transcription = Transcription::new(languages, &slots).await?;
+    #[cfg(feature = "tinyasr")]
+    if let Some(cache) = &config.tinyasr_model_cache
+        && let Err(error) = transcription.initialize_tinyasr(cache).await
+    {
+        tracing::warn!("TinyASR unavailable: {error:#}");
+    }
     transcription.queue.spawn_sweeper();
 
     let ocr = Ocr::unavailable(&slots).with_pdfium_library(config.pdfium_library.clone());

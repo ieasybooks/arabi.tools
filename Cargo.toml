@@ -8,6 +8,10 @@ license = "MIT"
 repository = "https://github.com/ieasybooks/arabi.tools"
 publish = false
 
+[features]
+default = ["tinyasr"]
+tinyasr = ["dep:tafrigh-tinyasr"]
+
 [dependencies]
 anyhow = "1.0.105"
 futures-util = "0.3.34"
@@ -20,6 +24,7 @@ rand = "0.10.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tafrigh = "0.8.0"
+tafrigh-tinyasr = { version = "=0.8.0", optional = true }
 tafrigh-wit = "0.8.0"
 tahweel = "0.2.1"
 tahweel-drive = "0.2.1"
@@ -64,4 +69,6 @@ opt-level = 3
 [profile.dev.package.tract-onnx]
 opt-level = 3
 [profile.dev.package.tract-hir]
+opt-level = 3
+[profile.dev.package.tafrigh-tinyasr-runtime]
 opt-level = 3

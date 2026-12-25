@@ -12,7 +12,9 @@ use crate::{
     app::{diacritize, ocr, transcribe},
     i18n::{Locale, ToolText},
     icons,
-    tools::{diacritization::MAX_TEXT_CHARACTERS, ocr::Engine},
+    tools::{
+        diacritization::MAX_TEXT_CHARACTERS, ocr::Engine, transcription::Engine as AudioEngine,
+    },
 };
 
 pub const RECORDING: Asset = asset!("./app/samples/fajr.mp3");
@@ -100,7 +102,12 @@ pub async fn help(cx: &Cx, locale: Locale, tool: Tool) -> Result<impl View> {
     let labels = tool.labels(locale);
     let desk = &locale.text().desk;
     let (guide, privacy) = match tool {
-        Tool::Audio => (locale.upload_limits(), locale.privacy_note()),
+        Tool::Audio => (
+            AudioEngine::ALL
+                .map(|e| format!("{} — {}", Locale::audio_engine(e), locale.upload_limits(e)))
+                .join(" "),
+            locale.audio_privacy(None),
+        ),
         Tool::Scan => (
             format!(
                 "{} {}",

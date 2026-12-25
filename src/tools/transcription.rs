@@ -1,12 +1,14 @@
-//! Audio transcription with Wit, through tafrigh.
+//! Audio transcription with Wit or local `TinyASR` through tafrigh.
 
 mod audio;
 mod output;
+#[cfg(feature = "tinyasr")]
+mod tinyasr;
 
 pub use output::{Cue, RenderedTranscript, Transcript};
 
-pub(crate) use audio::DamagedRecording;
 pub use audio::{AudioProblem, CheckedAudio, check_audio};
+pub(crate) use audio::{DamagedRecording, DecodedTooLong};
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,12 +18,12 @@ use anyhow::{Context, bail};
 use tafrigh::audio::Decoder;
 use tafrigh::segment::silero::{SileroConfig, SileroSegmenter};
 use tafrigh::segment::{SegmentationSession, Segmenter};
-use tafrigh::{ChunkOptions, ChunkedTranscriber, TranscribeEvent};
+use tafrigh::{ChunkOptions, ChunkRecognizer, ChunkedTranscriber, TranscribeEvent};
 use tafrigh_wit::{WitConfig, WitRecognizer};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::queue::{Queue, Rejection, Slots, Upload};
+use crate::queue::{Limits, Queue, Rejection, Slots, Upload};
 
 pub use super::{KEEP_FINISHED, MAX_UPLOAD_BYTES, limits};
 
@@ -30,20 +32,61 @@ pub const MAX_DURATION: Duration = Duration::from_hours(3);
 /// File extensions accepted, lowercase.
 pub const EXTENSIONS: [&str; 2] = ["mp3", "m4a"];
 
-/// The transcription tool: its languages and its job queue. Clones share both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Wit,
+    TinyAsr,
+}
+
+impl Engine {
+    pub const ALL: [Self; 2] = [Self::Wit, Self::TinyAsr];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wit => "wit",
+            Self::TinyAsr => "tinyasr",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.as_str() == value)
+    }
+
+    pub fn max_duration(self) -> Duration {
+        match self {
+            Self::Wit => MAX_DURATION,
+            Self::TinyAsr => Duration::from_mins(10),
+        }
+    }
+
+    fn options(self) -> ChunkOptions {
+        match self {
+            Self::Wit => ChunkOptions {
+                resend_gaps: Some(Duration::from_secs(1)),
+                ..ChunkOptions::default()
+            },
+            Self::TinyAsr => ChunkOptions {
+                max_chunk: Duration::from_secs(20),
+                merge: true,
+                ..ChunkOptions::default()
+            },
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Transcription {
     pub queue: Queue<Transcript>,
-    languages: Arc<[Language]>,
+    wit: Arc<[Language]>,
+    tinyasr: Arc<tokio::sync::OnceCell<Language>>,
 }
 
-/// A language that recordings can be transcribed in.
 #[derive(Clone)]
-pub struct Language {
-    /// Wit's language code, e.g. `ar`.
-    pub code: String,
+pub(crate) struct Language {
+    engine: Engine,
+    code: String,
     segmenter: Arc<dyn Segmenter>,
-    recognizer: Arc<WitRecognizer>,
+    recognizer: Arc<dyn ChunkRecognizer>,
     max_duration: Duration,
 }
 
@@ -51,14 +94,15 @@ impl Transcription {
     /// Sets up one transcriber per language, checking with Wit that each language's tokens
     /// belong to apps of that language. Jobs run in the shared `slots`.
     pub async fn new(languages: Vec<(String, WitConfig)>, slots: &Slots) -> anyhow::Result<Self> {
-        Self::new_with_max_duration(languages, MAX_DURATION, slots).await
+        Self::new_with_limits(languages, MAX_DURATION, limits(), slots).await
     }
 
     /// Sets up transcribers with a custom decoded-audio limit. The upfront metadata check
     /// still uses [`MAX_DURATION`].
-    pub async fn new_with_max_duration(
+    pub async fn new_with_limits(
         languages: Vec<(String, WitConfig)>,
         max_duration: Duration,
+        limits: Limits,
         slots: &Slots,
     ) -> anyhow::Result<Self> {
         Decoder::default()
@@ -82,6 +126,7 @@ impl Transcription {
                 );
             }
             let language = Language {
+                engine: Engine::Wit,
                 code,
                 segmenter: segmenter.clone(),
                 recognizer: Arc::new(recognizer),
@@ -92,21 +137,53 @@ impl Transcription {
             configured.push(language);
         }
         Ok(Self {
-            queue: Queue::new(limits(), slots).with_tool("transcription"),
-            languages: configured.into(),
+            queue: Queue::new(limits, slots)
+                .with_tool("transcription")
+                .with_engine_limit(Engine::TinyAsr.as_str(), 1),
+            wit: configured.into(),
+            tinyasr: Arc::default(),
         })
     }
 
-    /// Configured languages, the default first.
-    pub fn languages(&self) -> &[Language] {
-        &self.languages
+    #[cfg(feature = "tinyasr")]
+    pub async fn initialize_tinyasr(&self, cache: &std::path::Path) -> anyhow::Result<()> {
+        self.tinyasr
+            .get_or_try_init(|| async {
+                let engine = Engine::TinyAsr;
+                let local = Language {
+                    engine,
+                    code: "ar".into(),
+                    segmenter: Arc::new(SileroSegmenter::new(SileroConfig {
+                        max_speech: engine.options().max_chunk,
+                        ..SileroConfig::default()
+                    })?),
+                    recognizer: Arc::new(tinyasr::load(cache).await?),
+                    max_duration: engine.max_duration(),
+                };
+                local.recording()?;
+                Ok::<_, anyhow::Error>(local)
+            })
+            .await?;
+        Ok(())
     }
 
-    /// The language with `code`, or the default one when `code` is `None`.
-    pub fn language(&self, code: Option<&str>) -> Option<&Language> {
-        match code {
-            Some(code) => self.languages.iter().find(|language| language.code == code),
-            None => self.languages.first(),
+    pub(crate) fn select(&self, value: &str) -> Result<Engine, AudioProblem> {
+        let engine = Engine::parse(value).ok_or(AudioProblem::InvalidModel)?;
+        self.language(engine, None)
+            .ok_or(AudioProblem::ModelUnavailable)?;
+        Ok(engine)
+    }
+
+    pub(crate) fn language(&self, engine: Engine, code: Option<&str>) -> Option<&Language> {
+        match engine {
+            Engine::Wit => self
+                .wit
+                .iter()
+                .find(|language| code.is_none_or(|c| language.code == c)),
+            Engine::TinyAsr => self
+                .tinyasr
+                .get()
+                .filter(|local| code.is_none_or(|c| local.code == c)),
         }
     }
 }
@@ -131,10 +208,7 @@ impl Language {
             inner: Arc::clone(&self.segmenter),
             _producer: guard,
         };
-        let options = ChunkOptions {
-            resend_gaps: Some(Duration::from_secs(1)),
-            ..ChunkOptions::default()
-        };
+        let options = self.engine.options();
         let transcriber =
             ChunkedTranscriber::new(segmenter, Arc::clone(&self.recognizer), options)?;
         Ok((transcriber, producer))
@@ -150,9 +224,9 @@ impl Language {
     ) -> Result<(), Rejection> {
         let language = self.clone();
         let job = upload.id().clone();
-        upload.with_engine(self.code.as_str()).submit_cancellable(
+        upload.with_engine(self.engine.as_str()).submit_cancellable(
             move |progress, cancellation| async move {
-                let max_duration = language.max_duration;
+                let max_duration = audio.decoded_limit(language.max_duration);
                 audio.preflight(max_duration, &cancellation).await?;
                 let (transcriber, producer) = language.recording()?;
                 let tracker = Mutex::new(Tracker::default());
@@ -182,15 +256,15 @@ impl Language {
                     return Err(error);
                 }
                 drop(audio);
-                let result = result.map_err(transcription_error)?;
+                let result = result.map_err(|error| transcription_error(language.engine, error))?;
                 tracing::info!(
-                    job = %job, gaps = result.gaps.len(),
+                    job = %job, language = %language.code, gaps = result.gaps.len(),
                     speech_ms = result.speech_duration.as_millis(),
                     unresolved_ms = result.unresolved_duration.as_millis(),
                     "transcription coverage"
                 );
                 tokio::task::spawn_blocking(move || {
-                    Transcript::finish(&name, &language.code, result)
+                    Transcript::finish(&name, language.engine, &language.code, result)
                 })
                 .await?
             },
@@ -200,11 +274,14 @@ impl Language {
 
 // Queue failures are logged with their full error chain. Wit status bodies and
 // decoder diagnostics can include user data, so keep only the failure category.
-fn transcription_error(error: tafrigh::Error) -> anyhow::Error {
+fn transcription_error(engine: Engine, error: tafrigh::Error) -> anyhow::Error {
     match error {
         tafrigh::Error::Decode { .. } => DamagedRecording.into(),
         tafrigh::Error::Recognition { index, source, .. } => {
             use tafrigh_wit::WitError;
+            if engine == Engine::TinyAsr {
+                return anyhow::anyhow!("TinyASR chunk #{index} failed");
+            }
             let reason = match source.downcast_ref::<WitError>() {
                 Some(WitError::Status { status, .. }) => format!("HTTP {status}"),
                 Some(WitError::InvalidResponse(_)) => "invalid response".into(),
@@ -284,9 +361,7 @@ impl Tracker {
             return None;
         }
         self.cutoff = if exceeds_duration_limit(event, limit) {
-            Some(anyhow::anyhow!(
-                "decoded audio exceeds the {limit:?} duration limit"
-            ))
+            Some(DecodedTooLong.into())
         } else if self.failures.record(event) {
             Some(anyhow::anyhow!("three consecutive chunks failed"))
         } else {
@@ -423,6 +498,7 @@ mod tests {
         config.language = Some("ar".into());
         let recognizer = WitRecognizer::new(config).await?;
         let language = Language {
+            engine: Engine::Wit,
             code: "ar".into(),
             segmenter: Arc::new(segmenter),
             recognizer: Arc::new(recognizer),
@@ -434,7 +510,7 @@ mod tests {
         let audio = tempfile::NamedTempFile::new()?.into_temp_path();
         std::fs::copy("tests/fixtures/speech.m4a", &audio)?;
         let original = audio.to_path_buf();
-        let audio = check_audio(audio).await.unwrap();
+        let audio = check_audio(audio, Engine::Wit).await.unwrap();
         language
             .submit(queue.begin_upload(&id).unwrap(), audio, "recording".into())
             .unwrap();
@@ -618,21 +694,27 @@ mod tests {
             ),
             (WitError::Encode(diagnostic.into()), "audio encoding error"),
         ] {
-            let error = transcription_error(tafrigh::Error::Recognition {
-                index: 4,
-                start: 0.0,
-                end: 1.0,
-                source: Box::new(error),
-            });
+            let error = transcription_error(
+                Engine::Wit,
+                tafrigh::Error::Recognition {
+                    index: 4,
+                    start: 0.0,
+                    end: 1.0,
+                    source: Box::new(error),
+                },
+            );
             assert_eq!(
                 format!("{error:#}"),
                 format!("Wit chunk #4 failed with {expected}")
             );
         }
-        let error = transcription_error(tafrigh::Error::Decode {
-            path: diagnostic.into(),
-            message: diagnostic.into(),
-        });
+        let error = transcription_error(
+            Engine::Wit,
+            tafrigh::Error::Decode {
+                path: diagnostic.into(),
+                message: diagnostic.into(),
+            },
+        );
         assert!(error.is::<DamagedRecording>());
         assert!(!format!("{error:#}").contains(diagnostic));
     }

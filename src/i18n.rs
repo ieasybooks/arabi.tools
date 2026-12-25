@@ -7,7 +7,7 @@ use topcoat::cookie::{Cookies, cookies};
 use crate::queue::Rejection;
 use crate::tools::diacritization::{MAX_TEXT_CHARACTERS, Model, Problem};
 use crate::tools::ocr::{DocumentProblem, Engine};
-use crate::tools::transcription::{AudioProblem, MAX_DURATION};
+use crate::tools::transcription::{AudioProblem, Engine as AudioEngine, MAX_DURATION};
 use crate::tools::{KEEP_FINISHED, MAX_UPLOAD_BYTES};
 
 /// The cookie holding the visitor's language.
@@ -109,11 +109,16 @@ impl Locale {
             AudioProblem::Missing => text.missing.to_owned(),
             AudioProblem::WrongType => text.wrong_type.to_owned(),
             AudioProblem::Unreadable => text.unreadable.to_owned(),
-            AudioProblem::TooLarge => self.audio_too_large(),
-            AudioProblem::TooLong => match self {
-                Self::Ar => format!("مدة التسجيل أطول من {} ساعات.", max_hours()),
-                Self::En => format!("The recording is longer than {} hours.", max_hours()),
-            },
+            AudioProblem::TooLarge(engine) => self.audio_too_large(engine),
+            AudioProblem::TooLong(engine) => {
+                let duration = self.audio_duration(engine);
+                match self {
+                    Self::Ar => format!("مدة التسجيل أطول من {duration}."),
+                    Self::En => format!("The recording is longer than {duration}."),
+                }
+            }
+            AudioProblem::InvalidModel => text.choose_model.into(),
+            AudioProblem::ModelUnavailable => text.model_unavailable.into(),
         }
     }
 
@@ -125,23 +130,44 @@ impl Locale {
         }
     }
 
-    pub fn upload_limits(self) -> String {
-        match self {
-            Self::Ar => format!(
-                "ملف MP3 أو M4A، حتى {} ميغابايت و{} ساعات.",
-                max_megabytes(),
-                max_hours()
-            ),
-            Self::En => format!(
-                "MP3 or M4A, up to {} MB and {} hours.",
-                max_megabytes(),
-                max_hours()
-            ),
+    pub fn audio_engine(engine: AudioEngine) -> &'static str {
+        match engine {
+            AudioEngine::Wit => "Wit.ai",
+            AudioEngine::TinyAsr => "TinyASR",
         }
     }
 
-    /// The size-limit message for a recording, with how to make one fit.
-    pub fn audio_too_large(self) -> String {
+    pub fn audio_duration(self, engine: AudioEngine) -> String {
+        let seconds = engine.max_duration().as_secs();
+        match (self, engine) {
+            (Self::Ar, AudioEngine::Wit) => format!("{} ساعات", seconds / 3600),
+            (Self::En, AudioEngine::Wit) => format!("{} hours", seconds / 3600),
+            (Self::Ar, AudioEngine::TinyAsr) => format!("{} دقائق", seconds / 60),
+            (Self::En, AudioEngine::TinyAsr) => format!("{} minutes", seconds / 60),
+        }
+    }
+
+    pub fn upload_limits(self, engine: AudioEngine) -> String {
+        let size = max_megabytes();
+        let duration = self.audio_duration(engine);
+        match (self, engine) {
+            (Self::Ar, AudioEngine::Wit) => {
+                format!("ملف MP3 أو M4A، حتى {size} ميغابايت و{duration}.")
+            }
+            (Self::En, AudioEngine::Wit) => format!("MP3 or M4A, up to {size} MB and {duration}."),
+            (Self::Ar, AudioEngine::TinyAsr) => {
+                format!("تسجيل عربي بصيغة MP3 أو M4A، حتى {size} ميغابايت و{duration}.")
+            }
+            (Self::En, AudioEngine::TinyAsr) => {
+                format!("Arabic MP3 or M4A, up to {size} MB and {duration}.")
+            }
+        }
+    }
+
+    pub fn audio_too_large(self, engine: AudioEngine) -> String {
+        if engine == AudioEngine::TinyAsr {
+            return self.too_large();
+        }
         match self {
             Self::Ar => format!(
                 "{} صدّره بصيغة MP3 بمعدل 64 كيلوبت في الثانية وبقناة واحدة (Mono)، فيبقى الكلام واضحًا ويتسع الحد لتسجيل يصل إلى {} ساعات.",
@@ -156,8 +182,8 @@ impl Locale {
         }
     }
 
-    pub fn privacy_note(self) -> String {
-        match self {
+    pub fn audio_privacy(self, engine: Option<AudioEngine>) -> String {
+        let retention = match self {
             Self::Ar => format!(
                 "نحذف الملف الصوتي فور انتهاء التفريغ، ونحذف النص بعد {} دقيقة.",
                 keep_minutes()
@@ -165,6 +191,21 @@ impl Locale {
             Self::En => format!(
                 "We delete your audio as soon as the transcription ends, and the transcript after {} minutes.",
                 keep_minutes()
+            ),
+        };
+        match (self, engine) {
+            (_, None) => retention,
+            (Self::Ar, Some(AudioEngine::Wit)) => {
+                format!("نرسل مقاطع من تسجيلك إلى Wit.ai لتفريغها. {retention}")
+            }
+            (Self::En, Some(AudioEngine::Wit)) => {
+                format!("We send audio clips to Wit.ai for transcription. {retention}")
+            }
+            (Self::Ar, Some(AudioEngine::TinyAsr)) => format!(
+                "نفرّغ تسجيلك على خادمنا باستخدام TinyASR دون إرساله إلى طرف ثالث. {retention}"
+            ),
+            (Self::En, Some(AudioEngine::TinyAsr)) => format!(
+                "We transcribe your audio on our server with TinyASR without sending it to a third party. {retention}"
             ),
         }
     }
@@ -518,6 +559,10 @@ pub struct WorkspaceText {
 
 /// Fixed text of the transcription tool.
 pub struct TranscriptionText {
+    pub model: &'static str,
+    pub choose_model: &'static str,
+    pub model_unavailable: &'static str,
+    pub partial_unavailable: &'static str,
     pub output_formats: &'static str,
     pub name: &'static str,
     pub transcript_title: &'static str,
@@ -869,6 +914,10 @@ static AR: Text = Text {
         unavailable: "أداة التشكيل غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
     },
     transcription: TranscriptionText {
+        model: "النموذج",
+        choose_model: "اختر نموذج التفريغ: Wit.ai أو TinyASR.",
+        model_unavailable: "النموذج المختار غير متاح مؤقتًا. جرّب النموذج الآخر أو عُد لاحقًا.",
+        partial_unavailable: "أحد النموذجين غير متاح مؤقتًا. يمكنك استخدام النموذج المتاح الآن.",
         output_formats: "TXT · SRT",
         name: "تفريغ الصوت",
         transcript_title: "النص",
@@ -1153,6 +1202,10 @@ static EN: Text = Text {
         unavailable: "Arabic diacritization is temporarily unavailable. Please try again later.",
     },
     transcription: TranscriptionText {
+        model: "Model",
+        choose_model: "Choose a transcription model: Wit.ai or TinyASR.",
+        model_unavailable: "The selected model is temporarily unavailable. Try the other model or return later.",
+        partial_unavailable: "One model is temporarily unavailable. You can use the available model now.",
         output_formats: "TXT · SRT",
         name: "Audio transcription",
         transcript_title: "Transcript",

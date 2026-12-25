@@ -25,7 +25,7 @@
     // Only a page being left stores its attempt. A tab opened from this page
     // cannot inherit the identity of its still-active upload.
     app.store(attemptKey, null);
-    const selectedModel = () => models.find(radio => radio.checked && !unavailable.has(radio));
+    const selectedModel = () => models.find(radio => radio.checked);
     const syncPrivacyVisibility = () => {
       const selectedPrivacy = selectedModel()?.dataset.privacy;
       const resultPrivacy = root.querySelector(':scope > .workspace-review .result .privacy-note > span')?.textContent;
@@ -35,12 +35,14 @@
       const selected = selectedModel();
       if (!selected) return;
       if (hint && selected.dataset.limits) hint.textContent = selected.dataset.limits;
+      if (selected.dataset.tooLarge) form.dataset.tooLarge = selected.dataset.tooLarge;
       if (privacy && selected.dataset.privacy) privacy.textContent = selected.dataset.privacy;
       syncPrivacyVisibility();
     };
     if (models.length) {
       const storedModel = app.stored(modelKey);
-      const match = models.find(radio => radio.value === storedModel && !radio.disabled);
+      // A saved local-only choice needs an explicit switch before an external upload.
+      const match = models.find(radio => radio.value === storedModel && (!radio.disabled || radio.hasAttribute('data-local')));
       if (match) match.checked = true;
       syncModel();
     }
@@ -176,7 +178,7 @@
       event.preventDefault();
       if (locked()) return;
       const model = models.length ? selectedModel() : null;
-      if (models.length && !model) {
+      if (models.length && (!model || unavailable.has(model))) {
         transition('invalid');
         showError(form.dataset.modelUnavailable || form.dataset.failed);
         return;

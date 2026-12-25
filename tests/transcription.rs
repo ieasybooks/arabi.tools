@@ -1,6 +1,8 @@
 #[path = "support/runtime.rs"]
 mod runtime;
 mod support;
+#[path = "transcription/tinyasr.rs"]
+mod tinyasr;
 #[path = "support/unfinished.rs"]
 mod unfinished;
 
@@ -222,8 +224,12 @@ async fn refuses_a_recording_over_three_hours_and_allows_retry() -> anyhow::Resu
 }
 
 async fn silent_mp3(seconds: u32) -> anyhow::Result<Vec<u8>> {
+    silent_audio(seconds, "mp3").await
+}
+
+async fn silent_audio(seconds: u32, format: &str) -> anyhow::Result<Vec<u8>> {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("silence.mp3");
+    let path = directory.path().join(format!("silence.{format}"));
     let output = tokio::time::timeout(
         Duration::from_secs(60),
         tokio::process::Command::new("ffmpeg")
@@ -241,7 +247,7 @@ async fn silent_mp3(seconds: u32) -> anyhow::Result<Vec<u8>> {
                 "-t",
                 &seconds.to_string(),
                 "-c:a",
-                "libmp3lame",
+                if format == "mp3" { "libmp3lame" } else { "aac" },
                 "-b:a",
                 "8k",
             ])

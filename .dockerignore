@@ -13,5 +13,7 @@
 !deploy/onnxruntime.sh
 !deploy/tashkeel-models.sh
 !deploy/waraqa-models.sh
+!deploy/tinyasr-models.sh
+!deploy/tinyasr.sha256
 !deploy/licenses/
 !deploy/licenses/**
