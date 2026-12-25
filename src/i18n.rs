@@ -7,7 +7,7 @@ use topcoat::cookie::{Cookies, cookies};
 use crate::queue::Rejection;
 use crate::tools::diacritization::{MAX_TEXT_CHARACTERS, Model, Problem};
 use crate::tools::ocr::{DocumentProblem, Engine};
-use crate::tools::transcription::{AudioProblem, MAX_DURATION};
+use crate::tools::transcription::{AudioProblem, Engine as AudioEngine, MAX_DURATION};
 use crate::tools::{KEEP_FINISHED, MAX_UPLOAD_BYTES};
 
 /// The cookie holding the visitor's language.
@@ -109,11 +109,16 @@ impl Locale {
             AudioProblem::Missing => text.missing.to_owned(),
             AudioProblem::WrongType => text.wrong_type.to_owned(),
             AudioProblem::Unreadable => text.unreadable.to_owned(),
-            AudioProblem::TooLarge => self.audio_too_large(),
-            AudioProblem::TooLong => match self {
-                Self::Ar => format!("مدة التسجيل أطول من {} ساعات.", max_hours()),
-                Self::En => format!("The recording is longer than {} hours.", max_hours()),
-            },
+            AudioProblem::TooLarge(engine) => self.audio_too_large(engine),
+            AudioProblem::TooLong(engine) => {
+                let duration = self.audio_duration(engine);
+                match self {
+                    Self::Ar => format!("مدة التسجيل أطول من {duration}."),
+                    Self::En => format!("The recording is longer than {duration}."),
+                }
+            }
+            AudioProblem::InvalidModel => text.choose_model.into(),
+            AudioProblem::ModelUnavailable => self.text().workspace.model_unavailable.into(),
         }
     }
 
@@ -125,23 +130,44 @@ impl Locale {
         }
     }
 
-    pub fn upload_limits(self) -> String {
-        match self {
-            Self::Ar => format!(
-                "ملف MP3 أو M4A، حتى {} ميغابايت و{} ساعات.",
-                max_megabytes(),
-                max_hours()
-            ),
-            Self::En => format!(
-                "MP3 or M4A, up to {} MB and {} hours.",
-                max_megabytes(),
-                max_hours()
-            ),
+    pub fn audio_engine(engine: AudioEngine) -> &'static str {
+        match engine {
+            AudioEngine::Wit => "Wit.ai",
+            AudioEngine::TinyAsr => "TinyASR",
         }
     }
 
-    /// The size-limit message for a recording, with how to make one fit.
-    pub fn audio_too_large(self) -> String {
+    pub fn audio_duration(self, engine: AudioEngine) -> String {
+        let seconds = engine.max_duration().as_secs();
+        match (self, engine) {
+            (Self::Ar, AudioEngine::Wit) => format!("{} ساعات", seconds / 3600),
+            (Self::En, AudioEngine::Wit) => format!("{} hours", seconds / 3600),
+            (Self::Ar, AudioEngine::TinyAsr) => format!("{} دقائق", seconds / 60),
+            (Self::En, AudioEngine::TinyAsr) => format!("{} minutes", seconds / 60),
+        }
+    }
+
+    pub fn upload_limits(self, engine: AudioEngine) -> String {
+        let size = max_megabytes();
+        let duration = self.audio_duration(engine);
+        match (self, engine) {
+            (Self::Ar, AudioEngine::Wit) => {
+                format!("ملف MP3 أو M4A، حتى {size} ميغابايت و{duration}")
+            }
+            (Self::En, AudioEngine::Wit) => format!("MP3 or M4A, up to {size} MB and {duration}"),
+            (Self::Ar, AudioEngine::TinyAsr) => {
+                format!("تسجيل عربي بصيغة MP3 أو M4A، حتى {size} ميغابايت و{duration}")
+            }
+            (Self::En, AudioEngine::TinyAsr) => {
+                format!("Arabic MP3 or M4A, up to {size} MB and {duration}")
+            }
+        }
+    }
+
+    pub fn audio_too_large(self, engine: AudioEngine) -> String {
+        if engine == AudioEngine::TinyAsr {
+            return self.too_large();
+        }
         match self {
             Self::Ar => format!(
                 "{} صدّره بصيغة MP3 بمعدل 64 كيلوبت في الثانية وبقناة واحدة (Mono)، فيبقى الكلام واضحًا ويتسع الحد لتسجيل يصل إلى {} ساعات.",
@@ -156,16 +182,31 @@ impl Locale {
         }
     }
 
-    pub fn privacy_note(self) -> String {
-        match self {
+    pub fn audio_privacy(self, engine: Option<AudioEngine>) -> String {
+        let retention = match self {
             Self::Ar => format!(
                 "نحذف الملف الصوتي فور انتهاء التفريغ، ونحذف النص بعد {} دقيقة.",
                 keep_minutes()
             ),
             Self::En => format!(
-                "We delete your audio as soon as the transcription ends, and the transcript after {} minutes.",
+                "We delete your audio when transcription ends and the transcript after {} minutes.",
                 keep_minutes()
             ),
+        };
+        match (self, engine) {
+            (_, None) => retention,
+            (Self::Ar, Some(AudioEngine::Wit)) => {
+                format!("نرسل مقاطع من تسجيلك إلى Wit.ai لتفريغها. {retention}")
+            }
+            (Self::En, Some(AudioEngine::Wit)) => {
+                format!("We send audio clips to Wit.ai for transcription. {retention}")
+            }
+            (Self::Ar, Some(AudioEngine::TinyAsr)) => format!(
+                "نفرّغ تسجيلك على خادمنا باستخدام TinyASR دون إرساله إلى طرف ثالث. {retention}"
+            ),
+            (Self::En, Some(AudioEngine::TinyAsr)) => {
+                format!("Your audio stays on our server with TinyASR. {retention}")
+            }
         }
     }
 
@@ -505,6 +546,9 @@ pub struct WorkspaceText {
     pub recovery: &'static str,
     pub view_result: &'static str,
     pub previous_result: &'static str,
+    pub model: &'static str,
+    pub model_unavailable: &'static str,
+    pub partial_unavailable: &'static str,
     pub previous_model: &'static str,
     pub remove_file: &'static str,
     pub bytes: &'static str,
@@ -518,6 +562,7 @@ pub struct WorkspaceText {
 
 /// Fixed text of the transcription tool.
 pub struct TranscriptionText {
+    pub choose_model: &'static str,
     pub output_formats: &'static str,
     pub name: &'static str,
     pub transcript_title: &'static str,
@@ -560,12 +605,9 @@ pub struct OcrText {
     pub name: &'static str,
     pub description: &'static str,
     pub output_formats: &'static str,
-    pub model: &'static str,
     pub drive: &'static str,
     pub waraqa: &'static str,
     pub choose_model: &'static str,
-    pub model_unavailable: &'static str,
-    pub partial_unavailable: &'static str,
     pub preview_title: &'static str,
     pub file_label: &'static str,
     pub choose_file: &'static str,
@@ -777,6 +819,9 @@ static AR: Text = Text {
         recovery: "فتح هذه المهمة",
         view_result: "عرض النتيجة",
         previous_result: "النتيجة السابقة",
+        model: "النموذج",
+        model_unavailable: "النموذج المختار غير متاح مؤقتًا. جرّب النموذج الآخر أو عُد لاحقًا.",
+        partial_unavailable: "أحد النماذج غير متاح مؤقتًا. يمكنك استخدام النموذج المتاح الآن.",
         previous_model: "النتيجة السابقة — {model}",
         remove_file: "إزالة الملف",
         bytes: "بايت",
@@ -869,6 +914,7 @@ static AR: Text = Text {
         unavailable: "أداة التشكيل غير متاحة مؤقتًا. حاول مرة أخرى لاحقًا.",
     },
     transcription: TranscriptionText {
+        choose_model: "اختر نموذج التفريغ: Wit.ai أو TinyASR.",
         output_formats: "TXT · SRT",
         name: "تفريغ الصوت",
         transcript_title: "النص",
@@ -938,12 +984,9 @@ static AR: Text = Text {
         name: "استخراج النص من الصور",
         description: "حوّل ملفات PDF وصور JPG وPNG إلى نص قابل للتحرير باستخدام Google Drive أو ورقة، ونزّله بصيغ TXT وDOCX وJSON.",
         output_formats: "TXT · DOCX · JSON",
-        model: "النموذج",
         drive: "Google Drive",
         waraqa: "ورقة",
         choose_model: "اختر نموذج استخراج النص: Google Drive أو ورقة.",
-        model_unavailable: "النموذج المختار غير متاح مؤقتًا. جرّب النموذج الآخر أو عُد لاحقًا.",
-        partial_unavailable: "أحد النماذج غير متاح مؤقتًا. يمكنك استخدام النموذج المتاح الآن.",
         preview_title: "النص صفحةً صفحة",
         file_label: "ملف PDF أو صورة",
         choose_file: "اختر ملف PDF أو صورة",
@@ -1061,6 +1104,9 @@ static EN: Text = Text {
         recovery: "Open this job",
         view_result: "View result",
         previous_result: "Previous result",
+        model: "Model",
+        model_unavailable: "The selected model is temporarily unavailable. Try the other model or return later.",
+        partial_unavailable: "One model is temporarily unavailable. You can use the available model now.",
         previous_model: "Previous result — {model}",
         remove_file: "Remove file",
         bytes: "bytes",
@@ -1153,6 +1199,7 @@ static EN: Text = Text {
         unavailable: "Arabic diacritization is temporarily unavailable. Please try again later.",
     },
     transcription: TranscriptionText {
+        choose_model: "Choose a transcription model: Wit.ai or TinyASR.",
         output_formats: "TXT · SRT",
         name: "Audio transcription",
         transcript_title: "Transcript",
@@ -1222,12 +1269,9 @@ static EN: Text = Text {
         name: "Text recognition (OCR)",
         description: "Turn PDFs and JPG or PNG images into editable text using Google Drive or Waraqa, with TXT, DOCX and JSON downloads.",
         output_formats: "TXT · DOCX · JSON",
-        model: "Model",
         drive: "Google Drive",
         waraqa: "Waraqa",
         choose_model: "Choose an OCR model: Google Drive or Waraqa.",
-        model_unavailable: "The selected model is temporarily unavailable. Try the other model or return later.",
-        partial_unavailable: "One model is temporarily unavailable. You can use the available model now.",
         preview_title: "Text by page",
         file_label: "PDF or image file",
         choose_file: "Choose a PDF or image",

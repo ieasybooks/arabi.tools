@@ -22,7 +22,7 @@ use topcoat::{
     view::{View, component, view},
 };
 
-use super::{COOKIE, Reply, rejected};
+use super::{COOKIE, Reply, refused, rejected};
 use crate::app::download::Download;
 use crate::app::transcribe;
 use crate::i18n::Locale;
@@ -31,8 +31,8 @@ use crate::queue::{CancelReason, JobId, Status};
 use crate::result_controls::{self, CopyAll, DownloadLink};
 use crate::studio;
 use crate::tools::transcription::{
-    AudioProblem, DamagedRecording, RenderedTranscript, Transcript, Transcription, check_audio,
-    download_name, has_accepted_extension,
+    AudioProblem, DamagedRecording, DecodedTooLong, Engine, RenderedTranscript, Transcript,
+    Transcription, download_name, has_accepted_extension,
 };
 
 module_param!(pub id: JobId else not_found);
@@ -94,24 +94,20 @@ async fn job_status(
     let text = &locale.text().transcription;
     let finished = status.is_finished();
     let transcript = match &status {
-        Status::Done(result) => Some(result.localized(locale)),
+        Status::Done(result) => Some((result.engine, result.localized(locale))),
         _ => None,
     };
     let partial = transcript
         .as_ref()
-        .is_some_and(|result| result.is_partial());
+        .is_some_and(|(_, result)| result.is_partial());
+    let transcription = context::<Transcription>(cx);
     let message = match &status {
         Status::Reserved => text.reserved.to_owned(),
         Status::Waiting { position } => locale.waiting(*position),
         Status::Running { .. } => text.running.to_owned(),
         Status::Done(_) if partial => text.partial.to_owned(),
         Status::Done(_) => text.done.to_owned(),
-        Status::Failed => context::<Transcription>(cx)
-            .queue
-            .failure(&id)
-            .filter(|error| error.is::<DamagedRecording>())
-            .map_or(text.failed, |_| text.damaged)
-            .to_owned(),
+        Status::Failed => failure_message(transcription, locale, &id),
         Status::Cancelled(CancelReason::User) => locale.text().cancelled_user.to_owned(),
         Status::Cancelled(CancelReason::Unwatched) => text.cancelled_unwatched.to_owned(),
         Status::Cancelled(CancelReason::Shutdown) => text.cancelled_shutdown.to_owned(),
@@ -163,8 +159,9 @@ async fn job_status(
                     <span>(text.keep_open)</span>
                 </p>
             }
-            if let Some(transcript) = transcript {
+            if let Some((engine, transcript)) = transcript {
                 result(
+                    engine: engine,
                     locale: locale,
                     id: id,
                     transcript: transcript,
@@ -172,7 +169,9 @@ async fn job_status(
                 )
             } else if !embedded {
                 // The job's own page has no input to carry the line before a result.
-                crate::workspace::privacy_note(text: locale.privacy_note())
+                crate::workspace::privacy_note(
+                    text: locale.audio_privacy(transcription.job_engine(&id))
+                )
             }
         </div>
         if finished {
@@ -192,6 +191,20 @@ async fn job_status(
     })
 }
 
+fn failure_message(transcription: &Transcription, locale: Locale, id: &JobId) -> String {
+    let text = &locale.text().transcription;
+    match transcription.queue.failure(id) {
+        Some(error) if error.is::<DamagedRecording>() => text.damaged.to_owned(),
+        Some(error)
+            if error.is::<DecodedTooLong>()
+                && transcription.job_engine(id) == Some(Engine::TinyAsr) =>
+        {
+            locale.audio_problem(AudioProblem::TooLong(Engine::TinyAsr))
+        }
+        _ => text.failed.to_owned(),
+    }
+}
+
 /// A finished job's header, its toolbar (reading controls, then search) and transcript, with the
 /// page's privacy line at its foot. A matching folded input bar takes over the name visually.
 #[component]
@@ -199,6 +212,7 @@ async fn result(
     cx: &Cx,
     locale: Locale,
     id: JobId,
+    engine: Engine,
     transcript: Arc<RenderedTranscript>,
     embedded: bool,
 ) -> Result<impl View> {
@@ -228,7 +242,7 @@ async fn result(
             transcript: transcript,
             downloads: downloads,
             embedded: embedded,
-            example: false
+            engine: Some(engine)
         )
     })
 }
@@ -274,7 +288,7 @@ pub(in crate::app::transcribe) async fn example(cx: &Cx, locale: Locale) -> Resu
             transcript: transcript,
             downloads: downloads,
             embedded: false,
-            example: true
+            engine: None
         )
     })
 }
@@ -287,10 +301,11 @@ async fn reader(
     transcript: Arc<RenderedTranscript>,
     downloads: Vec<DownloadLink>,
     embedded: bool,
-    example: bool,
+    engine: Option<Engine>,
 ) -> Result<impl View> {
     let text = &locale.text().transcription;
     let review = &locale.text().review;
+    let example = engine.is_none();
     // JSON escapes line endings that HTML attribute parsing would normalize.
     let copy_override = transcript_copy_override(&transcript)
         .map(serde_json::to_string)
@@ -306,6 +321,7 @@ async fn reader(
         <div
             class="result transcript-result"
             data-result="transcript"
+            data-model=(engine.map(Locale::audio_engine))
             data-job-id=(id.as_str())
             data-copy-text=(copy_override)
         >
@@ -383,8 +399,8 @@ async fn reader(
                     }
                 </ol>
             }
-            if !example {
-                crate::workspace::privacy_note(text: locale.privacy_note())
+            if engine.is_some() {
+                crate::workspace::privacy_note(text: locale.audio_privacy(engine))
             }
         </div>
     })
@@ -548,35 +564,26 @@ pub(super) async fn recover(cx: &Cx) -> Result<Json<Reply>> {
 /// Receives the file for a reserved job and queues the job.
 #[route(POST "./audio", with(crate::app::upload::limit()))]
 pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, Json<Reply>)> {
-    let locale = Locale::of(cx);
     let transcription = context::<Transcription>(cx);
     let id = id(cx)?;
     let upload = match transcription.queue.begin_upload(id) {
         Ok(upload) => upload,
         Err(rejection) => return Ok(rejected(cx, rejection)),
     };
-    let refused = |problem| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(Reply::Error {
-                error: locale.audio_problem(problem),
-                job: None,
-            }),
-        )
+    let recording = match receive(&mut form, transcription, upload.engine()).await? {
+        Ok(recording) => recording,
+        Err(problem) => return Ok(refused(cx, problem)),
     };
-    let (audio, file_name, language) = match receive(&mut form).await? {
-        Ok(received) => received,
-        Err(problem) => return Ok(refused(problem)),
-    };
-    let audio = match check_audio(audio).await {
-        Ok(audio) => audio,
-        Err(problem) => return Ok(refused(problem)),
-    };
-    let Some(language) = transcription.language(language.as_deref()) else {
+    let Some(backend) = transcription.backend(recording.engine, recording.language.as_deref())
+    else {
         return Err(topcoat::router::error::bad_request("unknown language").into());
     };
+    let audio = match backend.check_audio(recording.path).await {
+        Ok(audio) => audio,
+        Err(problem) => return Ok(refused(cx, problem)),
+    };
     Ok(
-        match language.submit(upload, audio, download_name(&file_name)) {
+        match backend.submit(upload, audio, download_name(&recording.name)) {
             Ok(()) => {
                 cookies(cx).add(
                     Cookie::build((COOKIE, id.to_string()))
@@ -599,31 +606,61 @@ pub(super) async fn upload(cx: &Cx, mut form: Multipart) -> Result<(StatusCode, 
     )
 }
 
-/// Reads the upload form: the audio, saved to a temporary file, its name, and the chosen
-/// language, if any.
+struct Recording {
+    path: TempPath,
+    name: String,
+    language: Option<String>,
+    engine: Engine,
+}
+
 async fn receive(
     form: &mut Multipart,
-) -> Result<Result<(TempPath, String, Option<String>), AudioProblem>> {
+    transcription: &Transcription,
+    reserved: Option<&str>,
+) -> Result<Result<Recording, AudioProblem>> {
+    let mut selected = None;
     let mut language = None;
     let mut audio = None;
     while let Some(mut field) = form.next_field().await? {
         match field.name() {
+            Some("model") => {
+                if selected.is_some() {
+                    return Ok(Err(AudioProblem::InvalidModel));
+                }
+                let Some(model) = crate::app::upload::model(&mut field).await? else {
+                    return Ok(Err(AudioProblem::InvalidModel));
+                };
+                selected = match transcription.select(reserved, Some(&model)) {
+                    Ok(engine) => engine,
+                    Err(problem) => return Ok(Err(problem)),
+                };
+            }
             Some("language") => language = Some(field.text().await?),
             Some("file") => {
                 let file_name = field.file_name().unwrap_or_default().to_owned();
                 if audio.is_some() || !has_accepted_extension(&file_name) {
                     return Ok(Err(AudioProblem::WrongType));
                 }
-                let Some(path) = save(&mut field).await? else {
-                    return Ok(Err(AudioProblem::TooLarge));
-                };
-                audio = Some((path, file_name));
+                audio = Some((save(&mut field).await?, file_name));
             }
             _ => {}
         }
     }
+    let engine = match selected {
+        Some(engine) => engine,
+        None => match transcription.select(reserved, None) {
+            Ok(engine) => engine.unwrap_or(Engine::DEFAULT),
+            Err(problem) => return Ok(Err(problem)),
+        },
+    };
     Ok(match audio {
-        Some((path, file_name)) => Ok((path, file_name, language)),
+        Some((Some(path), name)) => Ok(Recording {
+            path,
+            name,
+            language,
+            engine,
+        }),
+        Some((None, _)) => Err(AudioProblem::TooLarge(engine)),
         None => Err(AudioProblem::Missing),
     })
 }

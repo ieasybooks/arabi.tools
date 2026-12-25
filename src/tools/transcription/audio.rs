@@ -1,4 +1,4 @@
-//! Validate uploads before admission and check MP3 frames inside a running job.
+//! Validate upload metadata before admission and bound decoding inside a running job.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -10,14 +10,15 @@ use tempfile::TempPath;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
-use super::{EXTENSIONS, MAX_DURATION};
+use super::{Backend, EXTENSIONS, Engine};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const DECODE_TIMEOUT: Duration = Duration::from_mins(3);
 
 pub struct CheckedAudio {
     pub(super) path: TempPath,
-    mp3: bool,
+    needs_preflight: bool,
+    pub(super) decoded_limit: Duration,
 }
 
 #[derive(Debug)]
@@ -31,18 +32,38 @@ impl std::fmt::Display for DamagedRecording {
 
 impl std::error::Error for DamagedRecording {}
 
+#[derive(Debug)]
+pub(crate) struct DecodedTooLong;
+
+impl std::fmt::Display for DecodedTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("decoded audio exceeds the duration limit")
+    }
+}
+
+impl std::error::Error for DecodedTooLong {}
+
+// The MP4 timeline must fit exactly. FFmpeg 6 and 7 can still emit the
+// remainder of one AAC frame. Encoder delay can put its boundary anywhere.
+fn aac_limit(limit: Duration, rate: u32, profile: Option<&str>) -> Duration {
+    let frame: u64 = if profile.is_some_and(|p| p.starts_with("HE-AAC")) {
+        2048
+    } else {
+        1024
+    };
+    let output_rate = u64::from(SAMPLE_RATE);
+    let extra = ((frame - 1) * output_rate).div_ceil(u64::from(rate));
+    limit + Duration::from_nanos(extra * 1_000_000_000 / output_rate)
+}
+
 impl CheckedAudio {
-    /// A metadata probe can succeed despite a broken MP3 frame much later in the file.
-    /// Finish this pass before the first Wit upload. Never drop frames or shift speech.
-    pub(super) async fn preflight(
-        &self,
-        limit: Duration,
-        cancellation: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    /// Catch damaged MP3s before sending clips to Wit, and validate both formats
+    /// before spending the sole local worker's time on recognition.
+    pub(super) async fn preflight(&self, cancellation: &CancellationToken) -> anyhow::Result<()> {
         if cancellation.is_cancelled() {
             return Err(tafrigh::Error::Cancelled.into());
         }
-        if !self.mp3 {
+        if !self.needs_preflight {
             return Ok(());
         }
         let mut child = tokio::process::Command::new("ffmpeg")
@@ -56,7 +77,7 @@ impl CheckedAudio {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        check_decode(&mut child, limit, cancellation).await
+        check_decode(&mut child, self.decoded_limit, cancellation).await
     }
 }
 
@@ -81,10 +102,7 @@ async fn check_decode(
         };
         let check_audio = async {
             let decoded = tokio::io::copy(&mut pcm, &mut tokio::io::sink()).await?;
-            ensure!(
-                decoded <= bytes,
-                "decoded audio exceeds the {limit:?} duration limit"
-            );
+            ensure!(decoded <= bytes, DecodedTooLong);
             Ok::<_, anyhow::Error>(decoded)
         };
         let ((), decoded) = tokio::try_join!(check_errors, check_audio)?;
@@ -96,14 +114,14 @@ async fn check_decode(
     let result = tokio::select! {
         biased;
         () = cancellation.cancelled() => Err(tafrigh::Error::Cancelled.into()),
-        () = tokio::time::sleep(DECODE_TIMEOUT) => Err(anyhow::anyhow!("MP3 check timed out")),
+        () = tokio::time::sleep(DECODE_TIMEOUT) => Err(anyhow::anyhow!("audio check timed out")),
         result = decode => result,
     };
     if result.is_err()
         && !matches!(child.try_wait(), Ok(Some(_)))
         && let Err(error) = child.kill().await
     {
-        tracing::warn!(%error, "could not stop MP3 decoder");
+        tracing::warn!(%error, "could not stop audio decoder");
     }
     result
 }
@@ -116,89 +134,125 @@ pub enum AudioProblem {
     /// The file name does not end in an accepted extension.
     WrongType,
     /// The file is larger than [`MAX_UPLOAD_BYTES`].
-    TooLarge,
-    /// The recording is longer than [`MAX_DURATION`].
-    TooLong,
+    TooLarge(Engine),
+    TooLong(Engine),
+    InvalidModel,
+    ModelUnavailable,
     /// ffprobe found no MP3 or M4A audio in the file.
     Unreadable,
 }
 
-/// Checks with ffprobe that `path` holds MP3 or M4A audio no longer than [`MAX_DURATION`].
-pub async fn check_audio(path: TempPath) -> Result<CheckedAudio, AudioProblem> {
-    #[derive(Deserialize)]
-    struct Probe {
-        format: Format,
-        #[serde(default)]
-        streams: Vec<Stream>,
-    }
-    #[derive(Deserialize)]
-    struct Format {
-        format_name: String,
-        duration: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Stream {
-        codec_type: Option<String>,
-        codec_name: Option<String>,
-    }
+impl Backend {
+    pub(crate) async fn check_audio(&self, path: TempPath) -> Result<CheckedAudio, AudioProblem> {
+        #[derive(Deserialize)]
+        struct Probe {
+            format: Format,
+            #[serde(default)]
+            streams: Vec<Stream>,
+        }
+        #[derive(Deserialize)]
+        struct Format {
+            format_name: String,
+            duration: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Stream {
+            codec_type: Option<String>,
+            codec_name: Option<String>,
+            sample_rate: Option<String>,
+            profile: Option<String>,
+        }
 
-    let output = tokio::process::Command::new("ffprobe")
-        .args(["-v", "error", "-of", "json"])
-        .args([
-            "-show_entries",
-            "format=format_name,duration:stream=codec_type,codec_name",
-        ])
-        .arg(&path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(PROBE_TIMEOUT, output)
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .filter(|output| output.status.success())
-        .ok_or(AudioProblem::Unreadable)?;
-    let probe: Probe =
-        serde_json::from_slice(&output.stdout).map_err(|_| AudioProblem::Unreadable)?;
-    let known_format = probe
-        .format
-        .format_name
-        .split(',')
-        .any(|name| EXTENSIONS.contains(&name));
-    let has_audio = probe
-        .streams
-        .iter()
-        .any(|stream| stream.codec_type.as_deref() == Some("audio"));
-    let mp3 = probe
-        .format
-        .format_name
-        .split(',')
-        .any(|name| name == "mp3")
-        || probe
+        let output = tokio::process::Command::new("ffprobe")
+            .args(["-v", "error", "-of", "json"])
+            .args([
+                "-show_entries",
+                "format=format_name,duration:stream=codec_type,codec_name,sample_rate,profile",
+            ])
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(PROBE_TIMEOUT, output)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|output| output.status.success())
+            .ok_or(AudioProblem::Unreadable)?;
+        let probe: Probe =
+            serde_json::from_slice(&output.stdout).map_err(|_| AudioProblem::Unreadable)?;
+        let known_format = probe
+            .format
+            .format_name
+            .split(',')
+            .any(|name| EXTENSIONS.contains(&name));
+        let stream = probe
             .streams
             .iter()
-            .any(|stream| stream.codec_name.as_deref() == Some("mp3"));
-    let duration = probe
-        .format
-        .duration
-        .and_then(|duration| duration.parse::<f64>().ok())
-        .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
-    match duration {
-        Some(seconds) if known_format && has_audio => {
-            if seconds > MAX_DURATION.as_secs_f64() {
-                Err(AudioProblem::TooLong)
-            } else {
-                Ok(CheckedAudio { path, mp3 })
-            }
+            .find(|stream| stream.codec_type.as_deref() == Some("audio"))
+            .ok_or(AudioProblem::Unreadable)?;
+        let mp3 = probe
+            .format
+            .format_name
+            .split(',')
+            .any(|name| name == "mp3")
+            || probe
+                .streams
+                .iter()
+                .any(|stream| stream.codec_name.as_deref() == Some("mp3"));
+        let duration = probe
+            .format
+            .duration
+            .and_then(|duration| duration.parse::<f64>().ok())
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+        let seconds = duration
+            .filter(|_| known_format)
+            .ok_or(AudioProblem::Unreadable)?;
+        // Older ffprobe includes MP3 encoder delay and padding (up to 192 ms at
+        // 8 kHz). The MP3 preflight enforces the exact decoded sample count.
+        let local = self.engine == Engine::TinyAsr;
+        let padding = if local && mp3 { 0.25 } else { 0.0 };
+        if seconds > self.engine.max_duration().as_secs_f64() + padding {
+            return Err(AudioProblem::TooLong(self.engine));
         }
-        _ => Err(AudioProblem::Unreadable),
+        let aac_rate = if local && !mp3 && stream.codec_name.as_deref() == Some("aac") {
+            stream
+                .sample_rate
+                .as_deref()
+                .and_then(|r| r.parse().ok())
+                .filter(|r| (8000..=96000).contains(r))
+        } else {
+            None
+        };
+        Ok(CheckedAudio {
+            path,
+            needs_preflight: local || mp3,
+            decoded_limit: aac_rate.map_or(self.max_duration, |rate| {
+                aac_limit(self.max_duration, rate, stream.profile.as_deref())
+            }),
+        })
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::tools::transcription::MAX_DURATION;
+
+    #[test]
+    fn aac_tail_allows_priming_within_one_resampled_frame() {
+        let limit = Engine::TinyAsr.max_duration();
+        // 2112 samples of priming at 48 kHz leave 960 samples of padding at 10:00.
+        let lc = aac_limit(limit, 48_000, Some("LC"));
+        assert!(lc >= limit + Duration::from_millis(20));
+        assert!(lc < limit + Duration::from_millis(22));
+        let he = aac_limit(limit, 48_000, Some("HE-AACv2"));
+        assert!(he >= limit + Duration::from_millis(42));
+        assert!(he < limit + Duration::from_millis(43));
+        let resampled = aac_limit(limit, 44_100, Some("LC"));
+        assert_eq!(resampled, limit + Duration::from_micros(23_250));
+    }
 
     fn decoder(command: &str) -> tokio::process::Child {
         tokio::process::Command::new("sh")

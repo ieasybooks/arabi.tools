@@ -95,6 +95,7 @@ name = "arlang-tools"
 version = "0.11.1"
 dependencies = [
  "anyhow",
+ "async-trait",
  "aws-lc-rs",
  "base64 0.23.1",
  "futures-util",
@@ -108,6 +109,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tafrigh",
+ "tafrigh-tinyasr",
  "tafrigh-wit",
  "tahweel",
  "tahweel-drive",
@@ -3025,8 +3027,10 @@ checksum = "99eb811853b0a39403598f7a6091cd347c95889e01a482a4b7cdffab6c8af496"
 dependencies = [
  "async-trait",
  "csv",
+ "dirs",
  "futures",
  "rand 0.10.5",
+ "reqwest",
  "rustfft",
  "serde",
  "serde_json",
@@ -3037,6 +3041,26 @@ dependencies = [
  "tracing",
  "tract-onnx",
 ]
+
+[[package]]
+name = "tafrigh-tinyasr"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "755917c2c4a12280599cc14494fa6c4e10ee3706c62fd88e4f4fc3c828dc3779"
+dependencies = [
+ "async-trait",
+ "flate2",
+ "tafrigh",
+ "tafrigh-tinyasr-runtime",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "tafrigh-tinyasr-runtime"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34e629081716e1e1b89573583e5fdd42f81741396e61300d42e6666ba321e2dc"
 
 [[package]]
 name = "tafrigh-wit"

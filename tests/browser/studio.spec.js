@@ -163,6 +163,8 @@ for (const lang of ['ar', 'en']) {
         anchors.clear();
         await page.goto('/');
         await measure();
+        await page.locator('.model-choice input[value=tinyasr]').check();
+        await measure();
         await page.goto('/diacritize');
         await measure();
         await page.locator('[name=input_mode][value=document]').check();

@@ -35,6 +35,10 @@ async fn main() -> anyhow::Result<()> {
     let mut wit = WitConfig::new(["dev"]);
     wit.api_url = std::env::var("WIT_API_URL").unwrap_or_else(|_| "http://127.0.0.1:9804".into());
     let transcription = Transcription::new(vec![("ar".into(), wit)], &slots).await?;
+    #[cfg(feature = "tinyasr")]
+    if let Some(cache) = opt_path("TINYASR_MODEL_CACHE") {
+        transcription.initialize_tinyasr(&cache).await?;
+    }
     transcription.queue.spawn_sweeper();
     let diacritization = Diacritization::unavailable(&slots);
     if let Some(cache) = opt_path("TASHKEEL_MODEL_CACHE") {

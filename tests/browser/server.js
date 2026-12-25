@@ -12,6 +12,7 @@ if (!["app", "mock", "unavailable"].includes(mode)) throw new Error("Expected ap
 if (mode !== "app") {
   delete env.TASHKEEL_MODEL_CACHE;
   delete env.WARAQA_MODEL_CACHE;
+  delete env.TINYASR_MODEL_CACHE;
   delete env.ORT_DYLIB_PATH;
 }
 const target = resolve(process.env.CARGO_TARGET_DIR || "target", "debug");

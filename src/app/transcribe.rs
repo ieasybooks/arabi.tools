@@ -17,8 +17,8 @@ use crate::i18n::Locale;
 use crate::icons;
 use crate::meta::PageMeta;
 use crate::queue::Rejection;
-use crate::tools::transcription::{EXTENSIONS, MAX_UPLOAD_BYTES, Transcription};
-use crate::workspace::FileKind;
+use crate::tools::transcription::{EXTENSIONS, Engine, MAX_UPLOAD_BYTES, Transcription};
+use crate::workspace::{FileKind, UploadModel};
 
 pub(super) const REVIEW_SCRIPT: Asset = asset!("./transcript.js");
 
@@ -68,14 +68,37 @@ pub(super) async fn workspace(cx: &Cx) -> Result<impl View> {
     })
 }
 
+fn model_options(transcription: &Transcription, locale: Locale) -> Vec<UploadModel> {
+    Engine::offered()
+        .map(|engine| UploadModel {
+            value: engine.as_str(),
+            name: Locale::audio_engine(engine),
+            name_locale: Locale::En,
+            detail: locale.audio_duration(engine),
+            limits: locale.upload_limits(engine),
+            too_large: locale.audio_too_large(engine),
+            privacy: locale.audio_privacy(Some(engine)),
+            available: transcription.engine_available(engine),
+        })
+        .collect()
+}
+
 /// This input stays mounted while the shard observes only the accepted job.
 #[component]
 async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
     let text = &locale.text().transcription;
     let workspace = &locale.text().workspace;
+    let transcription = context::<Transcription>(cx);
+    let default_engine = Engine::DEFAULT;
+    let models = model_options(transcription, locale);
+    let all_available = models.iter().all(|model| model.available);
     let job = signal(cx, String::new);
     Ok(view! {
-        <div data-workspace="transcript" data-previous=(workspace.previous_result)>
+        <div
+            data-workspace="transcript"
+            data-previous=(workspace.previous_result)
+            data-previous-model=(workspace.previous_model)
+        >
             <form
                 id="upload-form"
                 class="upload workspace-input"
@@ -83,13 +106,15 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                 action=(href!(page))
                 novalidate=(true)
                 data-tool="transcribe"
+                data-preserve-model=(Engine::TinyAsr.as_str())
                 data-reserve=(href!(jobs::reserve))
                 data-extensions=(EXTENSIONS.join(","))
                 data-max-bytes=(MAX_UPLOAD_BYTES)
                 data-missing=(text.missing)
                 data-wrong-type=(text.wrong_type)
                 data-wrong-file=(text.wrong_file)
-                data-too-large=(locale.audio_too_large())
+                data-too-large=(locale.audio_too_large(default_engine))
+                data-model-unavailable=(workspace.model_unavailable)
                 data-failed=(text.upload_failed)
                 data-uploading=(text.uploading)
                 data-reserving=(workspace.reserving)
@@ -99,6 +124,11 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                 data-kilobytes=(workspace.kilobytes)
                 data-megabytes=(workspace.megabytes)
             >
+                crate::workspace::model_choice(
+                    locale: locale,
+                    models: models,
+                    selected: default_engine.as_str()
+                )
                 <div class="dropzone">
                     <input
                         id="audio"
@@ -109,16 +139,21 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                         aria-describedby="upload-error"
                     >
                     studio::picker(locale: locale, tool: Tool::Audio)
-                    <p class="dropzone-hint">(locale.upload_limits())</p>
+                    <p class="dropzone-hint">(locale.upload_limits(default_engine))</p>
                     crate::workspace::file_row(locale: locale, kinds: KINDS)
                 </div>
-                <p id="upload-error" class="error" role="alert" hidden=(true)></p>
-                <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
                 <div class="form-actions">
                     <button type="submit" class="button primary" disabled=(true)>
                         (text.submit)
                     </button>
                 </div>
+                if !all_available {
+                    <p class="hint model-unavailable">
+                        (workspace.partial_unavailable)
+                    </p>
+                }
+                <p id="upload-error" class="error" role="alert" hidden=(true)></p>
+                <a class="return-to-job" hidden=(true)>(text.back_to_job)</a>
                 <div class="upload-progress" hidden=(true)>
                     <progress max="100" aria-label=(text.uploading)></progress>
                     <p id="job-status" class="submission-status" role="status"></p>
@@ -130,7 +165,9 @@ async fn upload_form(cx: &Cx, locale: Locale) -> Result<impl View> {
                     )
                 </div>
             </form>
-            crate::workspace::privacy_note(text: locale.privacy_note())
+            crate::workspace::privacy_note(
+                text: locale.audio_privacy(Some(default_engine))
+            )
             crate::workspace::bridge(job: job.clone())
             <div class="workspace-observer" hidden=(true)>
                 jobs::job::observe(job: $(job.get()))

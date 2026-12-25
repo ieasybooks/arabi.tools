@@ -57,6 +57,8 @@ jobs:
       - run: topcoat fmt --check src
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      - run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+      - run: cargo test --locked --no-default-features --test transcription
       - &tashkeel
         name: Cache pinned diacritization models
         uses: actions/cache@v6.1.0
@@ -69,18 +71,26 @@ jobs:
         with:
           path: ${{ runner.temp }}/waraqa-models
           key: waraqa-models-v1-${{ hashFiles('deploy/waraqa-models.sh', 'deploy/licenses/waraqa/**') }}
+      - &tinyasr
+        name: Cache pinned TinyASR models
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/tinyasr-models
+          key: tinyasr-models-v1-${{ hashFiles('deploy/tinyasr-models.sh', 'deploy/tinyasr.sha256') }}
       - &models
         name: Provision and verify ONNX runtime and local models
         run: |
           sh deploy/onnxruntime.sh amd64 "$RUNNER_TEMP/onnxruntime"
           sh deploy/tashkeel-models.sh "$RUNNER_TEMP/tashkeel-models"
           sh deploy/waraqa-models.sh "$RUNNER_TEMP/waraqa-models"
+          sh deploy/tinyasr-models.sh "$RUNNER_TEMP/tinyasr-models"
           {
             echo "ORT_DYLIB_PATH=$RUNNER_TEMP/onnxruntime/libonnxruntime.so"
             echo "TASHKEEL_MODEL_CACHE=$RUNNER_TEMP/tashkeel-models"
+            echo "TINYASR_MODEL_CACHE=$RUNNER_TEMP/tinyasr-models"
             echo "WARAQA_MODEL_CACHE=$RUNNER_TEMP/waraqa-models"
           } >> "$GITHUB_ENV"
-      - name: Test real diacritization and Waraqa OCR models
+      - name: Test real diacritization, Waraqa OCR and TinyASR models
         run: cargo test --locked -- --ignored --test-threads=1
 
   browser:
@@ -124,6 +134,7 @@ jobs:
       - *pdfium
       - *tashkeel
       - *waraqa
+      - *tinyasr
       - *models
       - name: Build the app, mocks, and assets
         run: |

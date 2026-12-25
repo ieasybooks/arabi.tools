@@ -82,6 +82,18 @@ The app initializes one shared Drive recognizer using all configured accounts, a
 
 The tools run four jobs at once in total, and each tool runs at most three of them, so a busy tool leaves a slot available to other tools. When a slot frees, the job that has waited longest starts, unless its tool or engine is already at its concurrency cap. Each tool accepts 100 jobs, waiting and running, and one active job per IP address. OCR accepts one PDF, JPG/JPEG or PNG up to 99,000,000 bytes, up to 1,000 pages with Google Drive or 25 pages with Waraqa, enforces image bounds of 16,384 pixels per side and 40,000,000 pixels before decoding (applying EXIF orientation and scaling standalone images to at most 2,200 pixels on the longer side for Waraqa), checks limits before queueing and again during conversion, and retains text previews and TXT/DOCX/JSON downloads for 30 minutes. Upload directories are removed when jobs end. Pages are rendered on one blocking thread per running job, and Waraqa caps concurrent CPU engines and running queue slots at one so waiting Waraqa jobs do not starve Google Drive jobs. Closing the page cancels an abandoned job after one minute; active Drive calls finish and delete their files before the slot is released, and Waraqa stops between pages. During shutdown OCR stops starting pages immediately and waits for active calls to clean up. Docker's five-minute forced stop still applies if the upstream does not finish in time.
 
+## Local TinyASR transcription
+
+The container sets `TINYASR_MODEL_CACHE=/app/models`. For local development run `sh deploy/tinyasr-models.sh "$PWD/target/models"`, then `export TINYASR_MODEL_CACHE="$PWD/target/models"`. The script stages and verifies the two compressed files from the [pinned TinyASR revision](https://github.com/dkaraush/tinyasr/tree/d3834d1ef2eaee087522bed93b2a01e93cf98518/models) with the SHA-256 manifest used at startup. Keep this model directory immutable. Replace a corrupt cache by provisioning into a fresh directory and restarting the app. Missing or invalid files disable only TinyASR. Wit credentials or the local Wit mock are still required at startup.
+
+The server starts accepting requests while TinyASR loads. The picker enables TinyASR on pages opened after loading succeeds. The browser remembers the selected model for the tab. A TinyASR job cannot switch to Wit, including on rejection, retry or recovery.
+
+The ten-minute cap includes silence. The server checks metadata on upload, then decodes the entire MP3 or M4A before starting local recognition. MP3 files must fit the decoded duration limit, so encoder padding can put a file over the limit if it lacks gapless playback metadata. AAC files must fit the MP4 timeline limit. The decoder may emit the remaining samples of the last AAC frame.
+
+One shared TinyASR recognizer runs one chunk at a time on a single CPU thread. The queue admits one TinyASR job at a time within the existing three transcription and four global running slots. Cancellation holds the slot until the current chunk finishes. Check queue starts and completions by `tool=transcription` and `engine=tinyasr` or `engine=wit` for volume, waiting and running times, and compare with container CPU usage.
+
+The application's own source retains its MIT license. The default Cargo feature `tinyasr` links GPL-3.0-or-later code. Distribute the combined executable and model files under GPL-3.0-or-later with the license and corresponding source for that revision. The image includes the [license and source notice](../deploy/licenses/tinyasr/) under `/usr/share/doc/tinyasr/`. Build with `cargo build --locked --no-default-features` to omit that dependency and run transcription with Wit alone.
+
 ## Local ONNX Runtime and models
 
 Diacritization uses the exact released [`tashkeel` 0.1.1](https://github.com/ieasybooks/tashkeel-rs/releases/tag/v0.1.1) Rust library, and local OCR uses [`waraqa` 0.1.0](https://github.com/ieasybooks/waraqa-rs/releases/tag/v0.1.0). Both share one process-wide official CPU ONNX Runtime 1.32.0 shared library (API 31) environment. `deploy/onnxruntime.sh` pins the Linux x86-64 and ARM64 release archives by byte count and SHA-256. It installs `libonnxruntime.so`, `LICENSE`, and `ThirdPartyNotices.txt`. The release image still targets x86-64; an ARM64 image build can use the same helper with `arm64`.
@@ -92,6 +104,8 @@ The container build provisions everything before the image is published. It sets
 
 ```text
 /app/models/
+  tinyasr/ar.tzf.gz
+  tinyasr/silero_vad.onnx.gz
   shakkelha/v1/model.onnx
   catt/v1/encoder.onnx
   catt/v1/decoder.onnx
@@ -108,11 +122,13 @@ For local Linux development, install `curl`, `tar`, `unzip`, and the standard co
 ```sh
 sh deploy/pdfium.sh amd64 "$PWD/target/pdfium"
 sh deploy/onnxruntime.sh amd64 "$PWD/target/onnxruntime"
+sh deploy/tinyasr-models.sh "$PWD/target/models"
 sh deploy/tashkeel-models.sh "$PWD/target/tashkeel-models"
 sh deploy/waraqa-models.sh "$PWD/target/waraqa-models"
 export TAHWEEL_PDFIUM="$PWD/target/pdfium/lib/libpdfium.so"
 export TAHWEEL_TEST_PDFIUM="$TAHWEEL_PDFIUM"
 export ORT_DYLIB_PATH="$PWD/target/onnxruntime/libonnxruntime.so"
+export TINYASR_MODEL_CACHE="$PWD/target/models"
 export TASHKEEL_MODEL_CACHE="$PWD/target/tashkeel-models"
 export WARAQA_MODEL_CACHE="$PWD/target/waraqa-models"
 topcoat dev
@@ -124,7 +140,7 @@ Run ordinary checks with `cargo test --locked`; they do not require a native run
 cargo test --locked -- --ignored --test-threads=1
 ```
 
-CI runs the ordinary tests first, provisions and verifies the runtime, diacritization models and Waraqa OCR models, then runs these ignored tests for deterministic references, document preservation, and shared-runtime OCR. The browser job waits for those checks, verifies its restored caches again, and runs the Arabic and English diacritization and Waraqa OCR flows with the real models. Its separate unavailable server omits the model environment. Wit and Google Drive OCR remain mocked in browser tests. The container workflow also submits real jobs to each packaged diacritization model and Waraqa OCR through the built image's HTTP interface. No live credentials are needed for these checks.
+CI runs the ordinary tests first, provisions and verifies the runtime and the TinyASR, diacritization and Waraqa OCR models, then runs these ignored tests for deterministic references, document preservation, and shared-runtime OCR. The browser job waits for those checks, verifies its restored caches again, and runs the Arabic and English TinyASR, diacritization and Waraqa OCR flows with the real models. Its separate unavailable server omits the model environment. Wit and Google Drive OCR remain mocked in browser tests. The container workflow also submits real jobs to TinyASR, each packaged diacritization model and Waraqa OCR through the built image's HTTP interface. No live credentials are needed for these checks.
 
 Diacritization shares the existing four-job global queue and three-job per-tool maximum. File uploads keep the 99,000,000-byte limit and completed results expire after 30 minutes. The model cache contains immutable weights, not uploaded text or document results; those remain subject to the normal job cleanup and deployment lifecycle above.
 

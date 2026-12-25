@@ -36,6 +36,8 @@ pub struct Config {
     pub tashkeel_model_cache: Option<PathBuf>,
     /// Pre-provisioned Waraqa OCR model cache (`WARAQA_MODEL_CACHE`).
     pub waraqa_model_cache: Option<PathBuf>,
+    #[cfg(feature = "tinyasr")]
+    pub tinyasr_model_cache: Option<PathBuf>,
     /// Optional explicit native runtime (`ORT_DYLIB_PATH`).
     pub onnxruntime_library: Option<PathBuf>,
 }
@@ -87,6 +89,8 @@ impl Config {
             pdfium_library: opt_path("TAHWEEL_PDFIUM"),
             tashkeel_model_cache: opt_path("TASHKEEL_MODEL_CACHE"),
             waraqa_model_cache: opt_path("WARAQA_MODEL_CACHE"),
+            #[cfg(feature = "tinyasr")]
+            tinyasr_model_cache: opt_path("TINYASR_MODEL_CACHE"),
             onnxruntime_library: opt_path("ORT_DYLIB_PATH"),
         })
     }

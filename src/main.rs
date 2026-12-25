@@ -10,6 +10,7 @@ use arlang_tools::tools::ocr::Ocr;
 use arlang_tools::tools::transcription::Transcription;
 use tafrigh_wit::WitConfig;
 use tokio::net::TcpListener;
+use tokio_util::task::TaskTracker;
 use topcoat::asset::AssetBundle;
 use topcoat::router::RouterService;
 use tracing_subscriber::EnvFilter;
@@ -62,7 +63,18 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("listening on {}:{}", config.host, config.port))?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
 
-    let initialization = tokio::spawn({
+    let startup = TaskTracker::new();
+    #[cfg(feature = "tinyasr")]
+    if let Some(cache) = config.tinyasr_model_cache {
+        let transcription = transcription.clone();
+        startup.spawn(async move {
+            if let Err(error) = transcription.initialize_tinyasr(&cache).await {
+                tracing::warn!("TinyASR unavailable: {error:#}");
+            }
+        });
+    }
+
+    startup.spawn({
         let ocr = ocr.clone();
         let drive = config.drive.clone();
         async move {
@@ -74,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let waraqa_initialization = tokio::spawn({
+    startup.spawn({
         let ocr = ocr.clone();
         let cache = config.waraqa_model_cache.clone();
         let runtime = config.onnxruntime_library.clone();
@@ -87,7 +99,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let model_initialization = tokio::spawn({
+    startup.spawn({
         let diacritization = diacritization.clone();
         let cache = config.tashkeel_model_cache.clone();
         let runtime = config.onnxruntime_library.clone();
@@ -100,6 +112,8 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    startup.close();
+
     // Status pages hold their connections open; once jobs are done, close them quickly.
     let service = RouterService::new(router).shutdown_timeout(Duration::from_secs(5));
     topcoat::serve_until(listener, service, async move {
@@ -111,15 +125,7 @@ async fn main() -> anyhow::Result<()> {
             ocr.queue.shutdown(Duration::ZERO),
             diacritization.queue.shutdown(Duration::ZERO),
             // The startup probe also gets to finish deleting its Drive document.
-            async {
-                let _ = initialization.await;
-            },
-            async {
-                let _ = waraqa_initialization.await;
-            },
-            async {
-                let _ = model_initialization.await;
-            },
+            startup.wait(),
         );
     })
     .await?;

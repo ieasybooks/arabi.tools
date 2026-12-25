@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use arlang_tools::app;
-use arlang_tools::queue::{JobId, Limits, Queue, Slots, Status, Upload};
+use arlang_tools::queue::{JobId, Limits, Slots, Status, Upload};
 use arlang_tools::tools::RUNNING_JOBS;
 use arlang_tools::tools::diacritization::Diacritization;
 use arlang_tools::tools::ocr::Ocr;
@@ -146,9 +146,9 @@ impl TestApp {
         }
         // Both tools run in the same slots, as on the site.
         let slots = ocr.queue.slots().clone();
-        let mut transcription =
-            Transcription::new_with_max_duration(configured, setup.max_duration, &slots).await?;
-        transcription.queue = Queue::new(setup.limits, &slots);
+        let transcription =
+            Transcription::new_with_limits(configured, setup.max_duration, setup.limits, &slots)
+                .await?;
         let assets = tokio::task::spawn_blocking(Assets::load).await??;
         let router = app::router(
             None,

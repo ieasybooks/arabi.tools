@@ -11,6 +11,11 @@ on:
       - src/**/*.css
       - src/**/*.mjs
       - src/app/vendor/**
+      - src/app/transcribe.rs
+      - src/app/transcribe/**
+      - src/app/samples/fajr.mp3
+      - src/tools/transcription.rs
+      - src/tools/transcription/**
       - src/app/ocr.rs
       - src/app/ocr/**
       - src/tools/ocr.rs
@@ -26,6 +31,7 @@ on:
       - .github/workflows/container.yml
       - .github/scripts/diacritization-smoke.py
       - .github/scripts/waraqa-smoke.py
+      - .github/scripts/tinyasr-smoke.sh
   workflow_dispatch:
 
 permissions:
@@ -120,5 +126,6 @@ jobs:
           PY
           python3 .github/scripts/diacritization-smoke.py
           python3 .github/scripts/waraqa-smoke.py
+          TINYASR_TEST_CONTAINER=arlang-ci sh .github/scripts/tinyasr-smoke.sh
           docker stop --time 300 arlang-ci
           test "$(docker inspect --format '{{.State.ExitCode}}' arlang-ci)" = 0

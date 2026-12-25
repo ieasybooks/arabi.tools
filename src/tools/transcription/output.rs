@@ -6,9 +6,11 @@ use anyhow::{Context, bail, ensure};
 use tafrigh::Segment;
 use tafrigh::output::{BuiltinFormat, OutputWriter};
 
+use super::Engine;
 use crate::i18n::Locale;
 
 pub struct Transcript {
+    pub(crate) engine: Engine,
     ar: Arc<RenderedTranscript>,
     en: Arc<RenderedTranscript>,
 }
@@ -23,12 +25,14 @@ impl Transcript {
 
     pub(super) fn finish(
         name: &str,
+        engine: Engine,
         language: &str,
         result: tafrigh::Transcription,
     ) -> anyhow::Result<Self> {
         if result.gaps.is_empty() {
             let shared = Arc::new(render(name, language, &result.segments, &[])?);
             return Ok(Self {
+                engine,
                 ar: Arc::clone(&shared),
                 en: shared,
             });
@@ -87,6 +91,7 @@ impl Transcript {
             render(name, language, &ordered, &markers).map(Arc::new)
         };
         Ok(Self {
+            engine,
             ar: localized(Locale::Ar)?,
             en: localized(Locale::En)?,
         })
@@ -246,6 +251,7 @@ mod tests {
         let finish = |missing, segments| {
             Transcript::finish(
                 "lesson",
+                Engine::Wit,
                 "ar",
                 tafrigh::Transcription {
                     speech_duration: Duration::from_secs(15),
@@ -304,6 +310,7 @@ mod tests {
         };
         let result = Transcript::finish(
             "lesson",
+            Engine::Wit,
             "ar",
             tafrigh::Transcription {
                 speech_duration: Duration::from_secs(60),
